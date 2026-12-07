@@ -23,21 +23,31 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 docker compose exec -T cmt python - "$STAMP" <<'PY'
 import sqlite3, sys
 src = sqlite3.connect("file:/data/cmt.db?mode=ro", uri=True)
-dst = sqlite3.connect(f"/backups/cmt-{sys.argv[1]}.db")
+import os
+tmp, final = f"/backups/cmt-{sys.argv[1]}.db.tmp", f"/backups/cmt-{sys.argv[1]}.db"
+dst = sqlite3.connect(tmp)
 with dst:
     src.backup(dst)
 ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
-print(ok)
-raise SystemExit(0 if ok == "ok" else 1)
+dst.close()
+if ok != "ok":
+    os.replace(tmp, tmp + ".failed")  # keep it for diagnosis; rotation ignores it
+    raise SystemExit(f"integrity_check: {ok}")
+os.replace(tmp, final)  # atomic: only verified backups ever get the final name
+print("ok", final)
 PY
 ```
 
-(P3 mounts `/mnt/ssd/cmt/backups` at `/backups`, or adds a `cmt backup` command. Either way the logic stays the same.)
+(P3 mounts `/mnt/ssd/cmt/backups` at `/backups`, or adds a `cmt backup` command. Either way the logic stays the same: write to `*.tmp`, verify, then rename atomically. Rotation only considers files named `cmt-<stamp>.db`.)
+
+### Before a migration
+
+Run the backup procedure and confirm it printed `ok` **before** every Alembic migration. Record the backup file name in the migration PR or the deployment note. A failed migration is recovered by the restore procedure, never by editing the database by hand.
 
 ### WAL handling
 
 - **Never** copy `cmt.db` with `cp` or `rsync` while the service runs. Recent commits live in `cmt.db-wal`, so the copy would be stale or inconsistent.
-- If files must be copied directly (for example a full-disk migration), stop the container first, then run `PRAGMA wal_checkpoint(TRUNCATE);`, then copy `cmt.db` alone.
+- If files must be copied directly (for example a full-disk migration), stop the container first. A clean shutdown checkpoints the WAL and removes it. Copy `cmt.db` only if no `cmt.db-wal` remains. If one does remain, start and stop the service again, or take an online backup instead.
 - A backup file made with the online API is a self-contained database. It has no `-wal` file to carry along.
 
 ### Rotation policy
@@ -63,10 +73,10 @@ For each new backup:
 ## Restore procedure
 
 1. Stop the service: `docker compose stop cmt`.
-2. **Keep the current state:** move `cmt.db`, `cmt.db-wal` and `cmt.db-shm` into `/mnt/ssd/cmt/quarantine/<timestamp>/`. Never delete them.
-3. Copy the chosen backup to `/mnt/ssd/cmt/data/cmt.db`. Make sure no stale `-wal` or `-shm` files are left beside it.
-4. Fix ownership for the container user: `chown 10001:10001 /mnt/ssd/cmt/data/cmt.db`.
-5. Verify with `sqlite3 /mnt/ssd/cmt/data/cmt.db "PRAGMA integrity_check;"`, which must return `ok`.
+2. **Verify the chosen backup before using it**, inside the image (no host `sqlite3` needed): `docker compose run --rm --no-deps -v /mnt/ssd/cmt/backups:/backups:ro cmt python -c "import sqlite3,sys; print(sqlite3.connect('file:/backups/'+sys.argv[1]+'?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone()[0])" cmt-<stamp>.db`. It must print `ok`.
+3. **Keep the current state:** move `cmt.db`, `cmt.db-wal` and `cmt.db-shm` into `/mnt/ssd/cmt/quarantine/<timestamp>/`. Never delete them.
+4. Copy the verified backup to `/mnt/ssd/cmt/data/cmt.db`. Make sure no stale `-wal` or `-shm` files are left beside it.
+5. Fix ownership for the container user, on the directory and the file. SQLite must be able to create `-wal` and `-shm` next to the database: `chown 10001:10001 /mnt/ssd/cmt/data /mnt/ssd/cmt/data/cmt.db`.
 6. Start the service with `docker compose up -d cmt`. Then check `docker compose exec cmt cmt healthcheck`, which must exit 0, and confirm the latest observations are present.
 7. Record the restore (date, backup used, data window lost) in the P3 retro or an incident note.
 
@@ -77,5 +87,6 @@ For each new backup:
 - [ ] The off-device copy exists and matches the local backup's checksum.
 - [ ] A full restore runs on a copy of production (or on the Pi during a maintenance window), and the time taken is recorded.
 - [ ] After the restore, `cmt healthcheck` exits 0 and the latest history is present up to the backup time.
-- [ ] Power-cut simulation (unplug during writes): the database opens cleanly and `integrity_check` returns `ok`.
+- [ ] Power-cut simulation (unplug during writes), **on spare media or a copy, never the production SSD**: the database opens cleanly and `integrity_check` returns `ok`.
+- [ ] An interrupted backup (kill it mid-copy) leaves only a `*.tmp` file, which rotation ignores.
 - [ ] This runbook is updated with real paths and timings, and the `DRAFT` banner is removed.

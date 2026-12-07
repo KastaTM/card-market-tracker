@@ -24,27 +24,31 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Compose policy tests never resolve `.env` values into output | implemented (P0) | [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) (`--no-env-resolution --no-interpolate`) |
 | Agent hooks block reading or editing `.env*` | planned (P0, INC-00-07) | — |
 
+| Owner account: 2FA on GitHub; a secret that reaches git history is **revoked and rotated** at the provider (rewriting history is not a fix: the repo is public) | Owner | — |
+
 **Residual risk (medium):** on the Pi the token sits in plain text in `.env`, so anyone with shell access to the Pi has it. A leaked token must be revoked through BotFather; that procedure is not written yet (add it with P6). Until INC-00-07, keeping agents out of `.env` depends on instructions (`AGENTS.md`, `CLAUDE.md`), not on a technical block.
 
 ### Database / history
 
-**Threats:** corruption (power loss, SD-card wear, concurrent writers); loss (disk failure, accidental deletion, bad migration); data poisoning (absurd or malicious prices entering history and producing false signals).
+**Threats:** corruption (power loss, SD-card wear, concurrent writers); loss (disk failure, accidental deletion, bad migration); data poisoning (absurd or malicious prices entering history and producing false signals); wrong timestamps (the Pi has no hardware clock, so after a power cut time is wrong until NTP syncs).
 
 | Control | Status | Evidence |
 |---|---|---|
 | SQLite in WAL mode, single writer, `synchronous=FULL` | planned (P3) | [ADR-0002](../adr/0002-sqlite-wal-for-mvp.md) |
 | Database on a USB SSD, not the SD card | planned (P3) | [context §8](../context.md#8-production-target-raspberry-pi), [backup runbook](../runbooks/backup-restore.md) |
 | Scheduled online backups with rotation; restore tested by drill | planned (P3); runbook draft in P0 | [`backup-restore.md`](../runbooks/backup-restore.md) |
+| Verified backup before every migration | planned (P1, enforced from P3) | [backup runbook](../runbooks/backup-restore.md#before-a-migration) |
+| Collectors refuse to write observations until the system clock is NTP-synchronised; all timestamps UTC | planned (P2) | [`AGENTS.md`](../../AGENTS.md) (time is UTC) |
 | Reversible migrations (Alembic) | planned (P1) | [context §7](../context.md#7-technology-stack) |
 | Validation at the boundary through versioned data contracts | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
 | Anomaly flag `ANOMALOUS_INPUT`: stored, never produces signals | planned (P3) | [context §6.3](../context.md#63-data-quality-and-price-confidence) |
-| Container restarts cleanly after power loss | implemented (P0) for the placeholder service | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`) |
+| Container restart policy after a crash or reboot | implemented (P0) for the placeholder service; Docker enabled at boot is Owner (P3) | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`), `test_restart_policy` |
 
 **Residual risk (high until P3):** P0 stores no data, so nothing can be lost yet. From P1 to P3, any data collected has no backup until the backup job runs on the Pi. Backups on the same SSD do not survive SSD failure: the runbook requires an off-device copy.
 
 ### Raspberry Pi / endpoints
 
-**Threats:** unauthorized network access to the Pi or a container; container escape or privilege escalation; resource exhaustion taking the Pi down.
+**Threats:** unauthorized network access to the Pi or a container; container escape or privilege escalation; resource exhaustion taking the Pi down, including container logs filling the disk (Docker's json-file logs grow without bound, usually on the SD card).
 
 | Control | Status | Evidence |
 |---|---|---|
@@ -53,6 +57,7 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Memory and CPU limits | implemented (P0) | `test_resource_limits` in [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) |
 | Base images pinned by digest | implemented (P0) | `test_base_images_pinned_by_digest` |
 | Remote access only through a VPN (WireGuard or Tailscale); no router port forwarding | Owner (P3 deployment) | [context §8](../context.md#8-production-target-raspberry-pi) |
+| Container log rotation (`logging` max size and files) | planned (P3) | [`TECHNICAL_DEBT.md`](../TECHNICAL_DEBT.md) TD-006 |
 | Host OS hardening (updates, SSH keys only, no password login) | Owner (P3 deployment) | — |
 | Future `/health` endpoints bind to localhost or LAN only | planned (when a service exists) | [context §8](../context.md#8-production-target-raspberry-pi) |
 
@@ -60,13 +65,15 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 
 ### External responses
 
-**Threats:** malicious or malformed payloads (oversized bodies, deep JSON, hostile HTML); silent semantic changes (currency, stock, selectors) that corrupt data without errors; resource exhaustion through slow or huge responses.
+**Threats:** malicious or malformed payloads (oversized bodies, deep JSON, hostile HTML); silent semantic changes (currency, stock, selectors) that corrupt data without errors; resource exhaustion through slow or huge responses; requests steered into the home LAN (redirects to private IPs); man-in-the-middle if TLS checks are weakened; the home IP being banned by a source.
 
 | Control | Status | Evidence |
 |---|---|---|
 | External data is untrusted and validated at the boundary; a parser that finds zero items is a failure | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md) (Code conventions), `EMPTY_RESULT` / `INVALID_PAYLOAD` / `SCHEMA_CHANGED` in [`ARCHITECTURE.md`](../ARCHITECTURE.md#error-categories) |
 | Schema validation with Pydantic data contracts plus contract tests and fixtures | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
 | Size and time limits on every request; no `eval`; no unsafe HTML parsing paths | planned (P2) | [context §9](../context.md#9-security-baseline) |
+| TLS verification always on; redirects limited and never followed to private, loopback or link-local addresses | planned (P2) | [context §9](../context.md#9-security-baseline) |
+| Polite polling (intervals, jitter, backoff, honest User-Agent); a blocking source becomes `DISABLED`, never worked around | planned (P2) | [context §10](../context.md#10-source-policy) |
 | Source registry with ToS and robots.txt review before any adapter | planned (P1–P2) | [`sources/`](../sources/README.md) |
 
 **Residual risk (none in P0, high from P2):** no external input exists in P0. Each adapter increment must state its limits and failure behaviour ([context §6.7](../context.md#67-failure-first-checklist)).
@@ -86,11 +93,12 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 
 ### Telegram bot
 
-**Threats:** someone else uses the bot to read data or trigger actions (spoofing, abuse); the bot sends alerts to the wrong chat.
+**Threats:** someone else uses the bot to read data or trigger actions (spoofing, abuse); the bot sends alerts to the wrong chat; scraped text (product names, links) injected into message formatting to produce misleading alerts.
 
 | Control | Status | Evidence |
 |---|---|---|
 | Allowlisted chat ID (`CMT_TELEGRAM_CHAT_ID`) | setting implemented (P0); enforcement planned (P6) | [`config.py`](../../src/card_market_tracker/infrastructure/config.py) |
+| Untrusted text escaped for the chosen `parse_mode` (or plain text); only links to registered source domains | planned (P6) | [`sources/`](../sources/README.md) |
 | Outbound-only by default (no webhook, no inbound commands) | planned (P6) | [context §6.5](../context.md#65-alerting-rules) |
 | Token-handling controls (see "API keys, Telegram token") | implemented (P0) | above |
 
@@ -110,7 +118,7 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Third-party tooling evaluated before any adoption | planned (P0, SPIKE-00-01) | [`THIRD_PARTY_SKILLS.md`](../THIRD_PARTY_SKILLS.md) |
 | Hooks block `.env` access and edits to protected files | planned (P0, INC-00-07) | — |
 | CI token least privilege: `permissions: contents: read`, `persist-credentials: false`, no CI agents | implemented (P0) | [`ci.yml`](../../.github/workflows/ci.yml) |
-| `main` protected: PR required, checks `gates` + `docker (linux/amd64)` + `docker (linux/arm64)`, applies to admins, no force-push or deletion | implemented (P0) | INC-00-04 and INC-00-06 reports (AC-07) |
+| `main` protected: PR required, checks `gates` + `docker (linux/amd64)` + `docker (linux/arm64)`, applies to admins, no force-push or deletion | implemented (P0) | `gh api repos/KastaTM/card-market-tracker/branches/main/protection` on 2026-12-07: `required_checks: gates, docker (linux/amd64), docker (linux/arm64)`, `strict: true`, `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false` |
 | Fresh-context review of every increment | implemented (P0) as process | Increment Reports |
 
 **Residual risk (medium):** the local Executor runs with the Owner's GitHub CLI credentials, which have admin rights. With the Owner's OK in chat, it changed branch protection in P0. Branch protection with `enforce_admins` limits what a compromised session can push, but the same credentials could also change the protection. Mitigation to consider (Owner): a fine-grained token without the Administration permission for agent sessions.

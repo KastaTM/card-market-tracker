@@ -23,7 +23,7 @@ CMT must install the same way on the Owner's Windows machine, in GitHub Actions 
 
 ## Consequences
 - One tool covers creating the environment, locking, installing and running (`uv run`), with the same commands locally, in CI and in Docker.
-- The lock covers every platform, so ARM64 wheels are checked when locking.
+- The lock covers every platform. Locking does not prove ARM64 installs: `uv lock` accepts sdist-only packages. The real check is the native arm64 Docker build in CI.
 - The project depends on Astral's uv. Lock-format changes come with uv upgrades, so updating uv is a deliberate change.
 - The `uv_build` backend is fetched by version range at build time and is not hash-pinned (residual risk in the [threat model](../threat-model/THREAT_MODEL.md)).
 - Contributors need uv installed. Plain `pip install .` still works through the PEP 517 backend.

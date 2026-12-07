@@ -139,3 +139,29 @@ def test_backup_runbook_is_a_complete_draft() -> None:
     for needle in ("online backup", "WAL", "SSD", "Rotation", "Restore", "PRAGMA integrity_check"):
         assert needle in text, needle
     assert "- [ ]" in text  # drill checklist
+
+
+def _threat_model_sections() -> dict[str, str]:
+    text = _read("docs/threat-model/THREAT_MODEL.md")
+    parts = re.split(r"^### ", text, flags=re.M)[1:]
+    return {part.split("\n", 1)[0].strip(): part for part in parts}
+
+
+def test_threat_model_sections_are_complete() -> None:
+    sections = _threat_model_sections()
+    for asset in _context_section_9_assets():
+        body = sections[asset]
+        assert "**Threats:**" in body, asset
+        assert "| Control | Status | Evidence |" in body, asset
+        assert "**Residual risk" in body, asset
+
+
+def test_threat_model_cited_tests_exist() -> None:
+    cited = set(re.findall(r"`(test_[a-z0-9_]+)`", _read("docs/threat-model/THREAT_MODEL.md")))
+    assert cited
+    defined = {
+        name
+        for path in (ROOT / "tests").rglob("test_*.py")
+        for name in re.findall(r"^def (test_[a-z0-9_]+)", path.read_text(encoding="utf-8"), re.M)
+    }
+    assert cited <= defined, sorted(cited - defined)

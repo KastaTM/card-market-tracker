@@ -17,12 +17,13 @@ CMT keeps its own price history on a Raspberry Pi with limited CPU and RAM, loca
   - A `busy_timeout` of a few seconds.
 - **A single writer process.** All writes go through one process with serialized writes. The scheduler design (P2 ADR) must respect this.
 - Schema changes go only through reversible Alembic migrations.
+- WAL checkpoints: keep SQLite's automatic checkpoint (`wal_autocheckpoint`, 1000 pages) and avoid long-lived read transactions, which stop checkpoints and let the WAL grow. Readers open short transactions.
 - Back up with the SQLite online backup API and rotation, as described in the [backup runbook](../runbooks/backup-restore.md).
 
 ## Alternatives
 - **PostgreSQL:** concurrent writers, richer types, mature tooling. But it means another always-on service on the Pi (RAM, upgrades, separate backups) with no workload that needs it. Rejected for the MVP and kept as the upgrade path.
-- **SQLite with the rollback journal (default):** simpler, but readers and the writer block each other and recovery is less robust. Rejected.
-- **DuckDB:** excellent for analytics, but it is not designed for a long-running process that writes all the time, and ARM64 support is less proven. Possible later for analytics exports (P9 and later).
+- **SQLite with the rollback journal (default):** simpler, but a writer blocks readers and readers block the writer, which suits a 24/7 collector badly. Rejected.
+- **DuckDB:** excellent for analytics, but designed for analytical batch work rather than many small transactional writes, and it allows a single read-write process per file. Possible later for analytics exports (P9 and later).
 - **Flat files (CSV/Parquet):** no transactions, no constraints, and easy to corrupt partially. Rejected.
 
 ## Consequences
