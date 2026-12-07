@@ -120,11 +120,20 @@ def test_default_gate_set() -> None:
     ]
 
 
-@pytest.mark.parametrize("name", ["docker"])
-def test_pending_gates_are_na_with_reason(name: str, tmp_path: Path) -> None:
-    gate = next(g for g in gates.DEFAULT_GATES if g.name == name)
-    status, reason = gate.run(gates.Context(root=tmp_path))
-    assert status == gates.NA
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, "N/A"), ("success", "PASS"), ("failure", "FAIL"), ("cancelled", "FAIL")],
+)
+def test_docker_gate_reads_ci_result(
+    value: str | None, expected: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if value is None:
+        monkeypatch.delenv(gates.DOCKER_RESULT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(gates.DOCKER_RESULT_ENV, value)
+    status, reason = gates.docker_gate(gates.Context(root=tmp_path))
+    assert status == expected
     assert reason
 
 
@@ -181,11 +190,11 @@ def test_tests_gate_reads_coverage(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         Path(target.split(":", 1)[1]).write_text(
             json.dumps({"totals": {"percent_covered": 91.5}}), encoding="utf-8"
         )
-        return CompletedProcess(command, 0, "", "")
+        return CompletedProcess(command, 0, "....\n12 passed, 1 skipped in 0.50s\n", "")
 
     monkeypatch.setattr(gates, "run_command", fake_run)
     ctx = gates.Context(root=tmp_path)
-    assert gates.tests_gate(ctx)[0] == gates.PASS
+    assert gates.tests_gate(ctx) == (gates.PASS, "12 passed, 1 skipped in 0.50s")
     assert ctx.coverage_percent == 91.5
     assert gates.coverage_gate(ctx)[0] == gates.PASS
 
@@ -206,3 +215,11 @@ def test_tests_gate_failure_leaves_no_coverage(
 def test_tool_version_returns_first_line_or_none() -> None:
     assert gates.tool_version("pytest") is not None
     assert gates.tool_version("module_that_does_not_exist_cmt") is None
+
+
+def test_docker_gate_missing_result_in_ci_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv(gates.DOCKER_RESULT_ENV, raising=False)
+    assert gates.docker_gate(gates.Context(root=tmp_path))[0] == gates.FAIL
