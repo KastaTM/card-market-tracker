@@ -41,6 +41,11 @@ jobs:
           # Same hardening as docker-compose.yml
           docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --volume cmt-smoke:/data cmt:ci cmt healthcheck
+          # Migrations run in the image (P01 AC-15): twice, so the second run also backs up.
+          for run in 1 2; do
+            docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+              --security-opt no-new-privileges:true --volume cmt-smoke-db:/data cmt:ci cmt db upgrade
+          done
           docker image inspect --format '{{json .Config.Healthcheck.Test}}' cmt:ci | grep -F '"cmt","healthcheck"'
         env:
           PLATFORM: ${{ matrix.platform }}

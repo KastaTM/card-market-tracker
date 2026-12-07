@@ -42,7 +42,9 @@ PY
 
 ### Before a migration
 
-Run the backup procedure and confirm it printed `ok` **before** every Alembic migration. Record the backup file name in the migration PR or the deployment note. A failed migration is recovered by the restore procedure, never by editing the database by hand.
+Migrate only with `cmt db upgrade` (since P1). If the database exists, it first writes `<data dir>/backups/pre-migration-<UTC stamp>.sqlite3` with the online backup API and checks it with `PRAGMA integrity_check`. Only then does it migrate. If the backup fails, nothing is migrated, the exit code is non-zero and the log has `error_category=STORAGE_ERROR`. The command prints the backup path: record it in the migration PR or the deployment note. A failed migration is recovered by the restore procedure, never by editing the database by hand.
+
+The database file is `cmt.sqlite3` (INC-01-02); the `cmt.db` name in this draft is updated in P3.
 
 ### WAL handling
 

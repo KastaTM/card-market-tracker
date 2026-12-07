@@ -37,9 +37,9 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | SQLite in WAL mode, single writer, `synchronous=FULL` | planned (P3) | [ADR-0002](../adr/0002-sqlite-wal-for-mvp.md) |
 | Database on a USB SSD, not the SD card | planned (P3) | [context §8](../context.md#8-production-target-raspberry-pi), [backup runbook](../runbooks/backup-restore.md) |
 | Scheduled online backups with rotation; restore tested by drill | planned (P3); runbook draft in P0 | [`backup-restore.md`](../runbooks/backup-restore.md) |
-| Verified backup before every migration | planned (P1, enforced from P3) | [backup runbook](../runbooks/backup-restore.md#before-a-migration) |
+| Verified backup before every migration | implemented (P1): `cmt db upgrade` backs up and checks `integrity_check` before migrating, and aborts on failure | [`migrate.py`](../../src/card_market_tracker/infrastructure/db/migrate.py), `test_upgrade_backs_up_existing_db`, `test_upgrade_aborts_when_backup_fails` |
 | Collectors refuse to write observations until the system clock is NTP-synchronised; all timestamps UTC | planned (P2) | [`AGENTS.md`](../../AGENTS.md) (time is UTC) |
-| Reversible migrations (Alembic) | planned (P1) | [context §7](../context.md#7-technology-stack) |
+| Reversible migrations (Alembic) | implemented (P1): every migration has a downgrade, checked by a round trip | [`migrations/`](../../src/card_market_tracker/infrastructure/db/migrations/env.py), `test_migrations_roundtrip`, `test_models_match_migrations` |
 | Validation at the boundary through versioned data contracts | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
 | Anomaly flag `ANOMALOUS_INPUT`: stored, never produces signals | planned (P3) | [context §6.3](../context.md#63-data-quality-and-price-confidence) |
 | Container restart policy after a crash or reboot | implemented (P0) for the placeholder service; Docker enabled at boot is Owner (P3) | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`), `test_restart_policy` |

@@ -5,8 +5,10 @@ description = "Personal market-intelligence platform for the Pokémon TCG (EU/Sp
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.13",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.0",
 ]
 
 [project.scripts]

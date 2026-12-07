@@ -45,6 +45,17 @@ def test_healthcheck_ok_subprocess(tmp_path: Path) -> None:
     assert TOKEN not in result.stdout + result.stderr
 
 
+def test_cli_db_upgrade(tmp_path: Path) -> None:
+    env = {"CMT_DATA_DIR": str(tmp_path)}
+    result = _cmt("db", "upgrade", env=env, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    revision = json.loads(result.stdout)["revision"]
+    assert revision
+    current = _cmt("db", "current", env=env, cwd=tmp_path)
+    assert current.returncode == 0, current.stderr
+    assert json.loads(current.stdout) == {"revision": revision}
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,  # type: ignore[attr-defined,unused-ignore]
     reason="needs POSIX permissions and a non-root user (runs in CI)",
