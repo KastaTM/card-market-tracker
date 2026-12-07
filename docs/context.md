@@ -457,7 +457,8 @@ Project skills live in `.claude/skills/` and are versioned in the repo. Each is 
 | `cmt-increment-brief` | Orchestrator / Executor | Writes one increment brief (ACs covered, files, tests, lane) | P0 |
 | `cmt-gates` | Executor / CI | Runs `scripts/gates` and reports PASS/FAIL/N/A in the fixed format | P0 |
 | `cmt-phase-report` | Executor | Builds the Phase Completion Report from `gates.json`, `gh` and git history | P0 |
-| `cmt-review` | Orchestrator | Checks the PR, the CI run on GitHub and AC evidence; issues the decision; updates STATUS | P0 |
+| `cmt-phase-review` | Orchestrator | Checks the PR, the CI run on GitHub and AC evidence; issues the decision; updates STATUS | P0 |
+| `cmt-status` | Orchestrator | Resumes and reconciles `docs/STATUS.md` with git and GitHub; states the next action | P0 |
 | `cmt-adr` | Any | Creates a numbered ADR from the template; handles supersede | P0 |
 | `cmt-data-contract` | Executor | Creates or versions a contract + Pydantic model + contract-test stub | P1 |
 | `cmt-source-assessment` | Spike | Evaluates a candidate source (ToS, robots.txt, API, rate limits, coverage) → `docs/sources/<id>.md` with verdict ALLOWED / RESTRICTED / REJECTED | P1–P2 |
