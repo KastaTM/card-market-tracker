@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import gates
@@ -69,3 +70,72 @@ def test_roadmap_links_context_instead_of_copying() -> None:
     text = _read("docs/ROADMAP.md")
     assert "context.md#12-roadmap" in text
     assert "| P1" not in text
+
+
+INC0006_FILES = (
+    "docs/threat-model/THREAT_MODEL.md",
+    "docs/runbooks/backup-restore.md",
+    "docs/adr/0001-packaging-with-uv.md",
+    "docs/adr/0002-sqlite-wal-for-mvp.md",
+)
+ADR_STATUS = re.compile(r"^\| Status \| (Proposed|Accepted|Rejected|Superseded by \d{4}) \|$", re.M)
+ADR_DATE = re.compile(r"^\| Date \| \d{4}-\d{2}-\d{2} \|$", re.M)
+ADR_SECTIONS = ("Context", "Decision", "Alternatives", "Consequences", "Revisit conditions")
+
+
+@pytest.mark.parametrize("relative", INC0006_FILES)
+def test_inc0006_file_exists(relative: str) -> None:
+    assert (ROOT / relative).is_file(), relative
+
+
+def _adrs() -> list[Path]:
+    return sorted(
+        p
+        for p in (ROOT / "docs" / "adr").glob("[0-9][0-9][0-9][0-9]-*.md")
+        if p.name != "0000-template.md"
+    )
+
+
+def test_adr_fields() -> None:
+    adrs = _adrs()
+    assert [p.name[:4] for p in adrs] == [f"{n:04d}" for n in range(1, len(adrs) + 1)]
+    for path in adrs:
+        text = path.read_text(encoding="utf-8")
+        assert re.match(rf"# {path.name[:4]} — \S", text), path.name
+        assert ADR_STATUS.search(text), path.name
+        assert ADR_DATE.search(text), path.name
+        for section in ADR_SECTIONS:
+            body = re.search(rf"^## {section}\n+(.+?)(?=^## |\Z)", text, re.M | re.S)
+            assert body and body.group(1).strip(), (path.name, section)
+            assert "<" not in body.group(1).split("\n")[0], (path.name, section)
+
+
+def _context_section_9_assets() -> list[str]:
+    text = _read("docs/context.md")
+    section = text.split("## 9. Security baseline", 1)[1].split("\n## ", 1)[0]
+    rows = [ln for ln in section.splitlines() if ln.startswith("| ") and "---" not in ln]
+    return [row.split("|")[1].strip() for row in rows[1:]]
+
+
+def test_threat_model_covers_every_context_asset() -> None:
+    assets = _context_section_9_assets()
+    assert len(assets) == 7
+    text = _read("docs/threat-model/THREAT_MODEL.md")
+    for asset in assets:
+        assert f"### {asset}" in text, asset
+
+
+def test_threat_model_links_resolve() -> None:
+    model = ROOT / "docs" / "threat-model" / "THREAT_MODEL.md"
+    links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", model.read_text(encoding="utf-8"))
+    assert links
+    for link in links:
+        assert (model.parent / link).resolve().exists(), link
+
+
+def test_backup_runbook_is_a_complete_draft() -> None:
+    text = _read("docs/runbooks/backup-restore.md")
+    assert "DRAFT — drill in P3" in text
+    for needle in ("online backup", "WAL", "SSD", "Rotation", "Restore", "PRAGMA integrity_check"):
+        assert needle in text, needle
+    assert "- [ ]" in text  # drill checklist
