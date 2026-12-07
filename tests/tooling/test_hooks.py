@@ -525,6 +525,8 @@ def test_review_false_positives_are_allowed(command: str, project: Path) -> None
         "gc 'my dir'\\.env",
         "cat \\.env",
         "gc .\\.env*",
+        "cmd /c type .^\\.env",  # ^ is the cmd.exe escape, not a regex anchor
+        "rg 'config\\.env'",  # same shape as a path: blocked on purpose
     ],
 )
 def test_backslash_secret_paths_are_blocked(command: str, project: Path) -> None:
