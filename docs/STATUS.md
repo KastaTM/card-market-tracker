@@ -10,7 +10,7 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 | O-1 — Owner: enable branch protection | Owner action | done | — | Applied 2026-12-07 by the Executor via `gh api` with Owner OK; docker checks added after INC-00-05 |
 | INC-00-04 — Config, logging, metric catalog, CLI | A | merged | #4 | CI green on head |
 | INC-00-05 — Docker multi-arch + ARM64 smoke test | A | merged | #5 | CI green on head (amd64 + native arm64) |
-| INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | in review | — | ADRs Proposed until Owner approval |
+| INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | in review | #6 | ADR-0001/0002 Accepted by Owner 2026-12-07 |
 | SPIKE-00-01 — Third-party tooling evaluation | C | planned | — | |
 | INC-00-07 — Agent tooling: hooks, subagents, REVIEW.md | A | planned | — | |
 | INC-00-08 — Project skills | A | planned | — | |
