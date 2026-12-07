@@ -5,8 +5,8 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
 | INC-00-01 — Bootstrap: seed, phase docs, STATUS, docs skeleton, PSC-01 | A (bootstrap exception) | merged | #1 | Seed commit on `main`; gates N/A (bootstrap exception) |
-| INC-00-02 — Python project, gates script, CI | A | in review | #2 | Gates PASS locally |
-| INC-00-03 — Security gates and secrets hygiene | A | planned | — | |
+| INC-00-02 — Python project, gates script, CI | A | merged | #2 | CI green on head |
+| INC-00-03 — Security gates and secrets hygiene | A | in review | #3 | Gates PASS locally |
 | O-1 — Owner: enable branch protection | Owner action | planned | — | After INC-00-03 |
 | INC-00-04 — Config, logging, metric catalog, CLI | A | planned | — | |
 | INC-00-05 — Docker multi-arch + ARM64 smoke test | A | planned | — | |
