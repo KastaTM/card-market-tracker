@@ -8,7 +8,7 @@ History is the main asset: losing it is the worst failure. Every step here prefe
 
 | What | Where |
 |---|---|
-| Database (WAL mode) | **USB SSD**, never the SD card: `/mnt/ssd/cmt/data/cmt.db` (+ `cmt.db-wal`, `cmt.db-shm`), mounted into the container at `/data` |
+| Database (WAL mode) | **USB SSD**, never the SD card: `/mnt/ssd/cmt/data/cmt.sqlite3` (+ `cmt.sqlite3-wal`, `cmt.sqlite3-shm`), mounted into the container at `/data` |
 | Local backups | `/mnt/ssd/cmt/backups/` (same SSD: fast restore, does **not** survive SSD failure) |
 | Off-device copy | A second disk or NAS, synced after each backup (Owner decides in P3) |
 
@@ -22,7 +22,7 @@ Use the SQLite **online backup API**. It produces a consistent snapshot that inc
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 docker compose exec -T cmt python - "$STAMP" <<'PY'
 import sqlite3, sys
-src = sqlite3.connect("file:/data/cmt.db?mode=ro", uri=True)
+src = sqlite3.connect("file:/data/cmt.sqlite3?mode=ro", uri=True)
 import os
 tmp, final = f"/backups/cmt-{sys.argv[1]}.db.tmp", f"/backups/cmt-{sys.argv[1]}.db"
 dst = sqlite3.connect(tmp)
@@ -44,12 +44,11 @@ PY
 
 Migrate only with `cmt db upgrade` (since P1). If the database exists, it first writes `<data dir>/backups/pre-migration-<UTC stamp>.sqlite3` with the online backup API and checks it with `PRAGMA integrity_check`. Only then does it migrate. If the backup fails, nothing is migrated, the exit code is non-zero and the log has `error_category=STORAGE_ERROR`. The command prints the backup path: record it in the migration PR or the deployment note. A failed migration is recovered by the restore procedure, never by editing the database by hand.
 
-The database file is `cmt.sqlite3` (INC-01-02); the `cmt.db` name in this draft is updated in P3.
 
 ### WAL handling
 
-- **Never** copy `cmt.db` with `cp` or `rsync` while the service runs. Recent commits live in `cmt.db-wal`, so the copy would be stale or inconsistent.
-- If files must be copied directly (for example a full-disk migration), stop the container first. A clean shutdown checkpoints the WAL and removes it. Copy `cmt.db` only if no `cmt.db-wal` remains. If one does remain, start and stop the service again, or take an online backup instead.
+- **Never** copy `cmt.sqlite3` with `cp` or `rsync` while the service runs. Recent commits live in `cmt.sqlite3-wal`, so the copy would be stale or inconsistent.
+- If files must be copied directly (for example a full-disk migration), stop the container first. A clean shutdown checkpoints the WAL and removes it. Copy `cmt.sqlite3` only if no `cmt.sqlite3-wal` remains. If one does remain, start and stop the service again, or take an online backup instead.
 - A backup file made with the online API is a self-contained database. It has no `-wal` file to carry along.
 
 ### Rotation policy
@@ -76,9 +75,9 @@ For each new backup:
 
 1. Stop the service: `docker compose stop cmt`.
 2. **Verify the chosen backup before using it**, inside the image (no host `sqlite3` needed): `docker compose run --rm --no-deps -v /mnt/ssd/cmt/backups:/backups:ro cmt python -c "import sqlite3,sys; print(sqlite3.connect('file:/backups/'+sys.argv[1]+'?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone()[0])" cmt-<stamp>.db`. It must print `ok`.
-3. **Keep the current state:** move `cmt.db`, `cmt.db-wal` and `cmt.db-shm` into `/mnt/ssd/cmt/quarantine/<timestamp>/`. Never delete them.
-4. Copy the verified backup to `/mnt/ssd/cmt/data/cmt.db`. Make sure no stale `-wal` or `-shm` files are left beside it.
-5. Fix ownership for the container user, on the directory and the file. SQLite must be able to create `-wal` and `-shm` next to the database: `chown 10001:10001 /mnt/ssd/cmt/data /mnt/ssd/cmt/data/cmt.db`.
+3. **Keep the current state:** move `cmt.sqlite3`, `cmt.sqlite3-wal` and `cmt.sqlite3-shm` into `/mnt/ssd/cmt/quarantine/<timestamp>/`. Never delete them.
+4. Copy the verified backup to `/mnt/ssd/cmt/data/cmt.sqlite3`. Make sure no stale `-wal` or `-shm` files are left beside it.
+5. Fix ownership for the container user, on the directory and the file. SQLite must be able to create `-wal` and `-shm` next to the database: `chown 10001:10001 /mnt/ssd/cmt/data /mnt/ssd/cmt/data/cmt.sqlite3`.
 6. Start the service with `docker compose up -d cmt`. Then check `docker compose exec cmt cmt healthcheck`, which must exit 0, and confirm the latest observations are present.
 7. Record the restore (date, backup used, data window lost) in the P3 retro or an incident note.
 

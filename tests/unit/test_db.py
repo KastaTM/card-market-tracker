@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import text
 
 from card_market_tracker import cli
@@ -33,6 +33,16 @@ def test_sqlite_pragmas_applied(tmp_path: Path) -> None:
         assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
         assert (conn.execute(text("PRAGMA busy_timeout")).scalar() or 0) > 0
     engine.dispose()
+
+
+def test_ddl_rolls_back_on_failure(tmp_path: Path) -> None:
+    path = tmp_path / "cmt.sqlite3"
+    engine = db_engine.create_db_engine(path)
+    with pytest.raises(RuntimeError), engine.begin() as conn:
+        conn.execute(text("CREATE TABLE half_done (id INTEGER)"))
+        raise RuntimeError("second migration step failed")
+    engine.dispose()
+    assert "half_done" not in {name for name, _ in _schema(path)}
 
 
 def test_migrations_roundtrip(tmp_path: Path) -> None:
@@ -149,3 +159,28 @@ def test_db_without_subcommand_is_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _run(["db"], tmp_path, monkeypatch) == 2
+
+
+def test_backup_cleans_partial_on_os_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with sqlite3.connect(tmp_path / "cmt.sqlite3") as conn:
+        conn.execute("CREATE TABLE keep (v INTEGER)")
+    (tmp_path / "backups").write_text("not a directory", encoding="utf-8")
+    assert _run(["db", "upgrade"], tmp_path, monkeypatch) == 1
+    logs = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert any(r.get("error_category") == "STORAGE_ERROR" for r in logs)
+    assert not list(tmp_path.glob("**/*.tmp"))
+    assert migrate.read_revision(tmp_path / "cmt.sqlite3") is None  # no migration ran
+
+
+def test_db_current_never_modifies_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "cmt.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE keep (v INTEGER)")
+    before = path.read_bytes()
+    assert _run(["db", "current"], tmp_path, monkeypatch) == 0
+    assert json.loads(capsys.readouterr().out) == {"revision": None}
+    assert path.read_bytes() == before  # still rollback-journal mode, untouched

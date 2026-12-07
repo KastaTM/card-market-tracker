@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sqlite3
 import tempfile
 from collections.abc import Sequence
 from importlib.metadata import version
@@ -116,14 +117,7 @@ def _db(subcommand: str, data_dir: Path) -> int:
     path = database_path(data_dir)
     try:
         if subcommand == "current":
-            revision = None
-            if path.exists():  # reading never creates the database
-                engine = create_db_engine(path)
-                try:
-                    revision = migrate.current_revision(engine)
-                finally:
-                    engine.dispose()
-            print(json.dumps({"revision": revision}))
+            print(json.dumps({"revision": migrate.read_revision(path)}))
             return EXIT_OK
         if not data_dir.is_dir():
             raise OSError(f"data dir {data_dir} is missing or not a directory")
@@ -137,7 +131,7 @@ def _db(subcommand: str, data_dir: Path) -> int:
             revision = migrate.current_revision(engine)
         finally:
             engine.dispose()
-    except (migrate.BackupError, OSError, SQLAlchemyError, AlembicError) as exc:
+    except (migrate.BackupError, OSError, sqlite3.Error, SQLAlchemyError, AlembicError) as exc:
         log.error(
             f"db.{subcommand}.failed",
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},

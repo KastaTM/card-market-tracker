@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Connection, Engine, create_engine, event
 
 DB_FILENAME = "cmt.sqlite3"
 BUSY_TIMEOUT_MS = 5000
@@ -27,6 +27,9 @@ def database_path(data_dir: Path) -> Path:
 
 
 def _apply_pragmas(dbapi_connection: sqlite3.Connection, _record: Any) -> None:
+    # The driver must not manage transactions itself: SQLAlchemy emits BEGIN
+    # (see `_begin`), so DDL is transactional and a failed migration rolls back.
+    dbapi_connection.isolation_level = None
     cursor = dbapi_connection.cursor()
     try:
         for pragma in PRAGMAS:
@@ -35,7 +38,12 @@ def _apply_pragmas(dbapi_connection: sqlite3.Connection, _record: Any) -> None:
         cursor.close()
 
 
+def _begin(connection: Connection) -> None:
+    connection.exec_driver_sql("BEGIN")
+
+
 def create_db_engine(path: Path) -> Engine:
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     event.listen(engine, "connect", _apply_pragmas)
+    event.listen(engine, "begin", _begin)
     return engine

@@ -37,14 +37,14 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | SQLite in WAL mode, single writer, `synchronous=FULL` | planned (P3) | [ADR-0002](../adr/0002-sqlite-wal-for-mvp.md) |
 | Database on a USB SSD, not the SD card | planned (P3) | [context §8](../context.md#8-production-target-raspberry-pi), [backup runbook](../runbooks/backup-restore.md) |
 | Scheduled online backups with rotation; restore tested by drill | planned (P3); runbook draft in P0 | [`backup-restore.md`](../runbooks/backup-restore.md) |
-| Verified backup before every migration | implemented (P1): `cmt db upgrade` backs up and checks `integrity_check` before migrating, and aborts on failure | [`migrate.py`](../../src/card_market_tracker/infrastructure/db/migrate.py), `test_upgrade_backs_up_existing_db`, `test_upgrade_aborts_when_backup_fails` |
+| Verified backup before every migration | implemented (P1) **only through `cmt db upgrade`**: it backs up and checks `integrity_check` before migrating, and aborts on failure. Running Alembic directly or a downgrade takes no backup (developer use only, per the runbook) | [`migrate.py`](../../src/card_market_tracker/infrastructure/db/migrate.py), `test_upgrade_backs_up_existing_db`, `test_upgrade_aborts_when_backup_fails` |
 | Collectors refuse to write observations until the system clock is NTP-synchronised; all timestamps UTC | planned (P2) | [`AGENTS.md`](../../AGENTS.md) (time is UTC) |
 | Reversible migrations (Alembic) | implemented (P1): every migration has a downgrade, checked by a round trip | [`migrations/`](../../src/card_market_tracker/infrastructure/db/migrations/env.py), `test_migrations_roundtrip`, `test_models_match_migrations` |
 | Validation at the boundary through versioned data contracts | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
 | Anomaly flag `ANOMALOUS_INPUT`: stored, never produces signals | planned (P3) | [context §6.3](../context.md#63-data-quality-and-price-confidence) |
 | Container restart policy after a crash or reboot | implemented (P0) for the placeholder service; Docker enabled at boot is Owner (P3) | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`), `test_restart_policy` |
 
-**Residual risk (high until P3):** P0 stores no data, so nothing can be lost yet. From P1 to P3, any data collected has no backup until the backup job runs on the Pi. Backups on the same SSD do not survive SSD failure: the runbook requires an off-device copy.
+**Residual risk (high until P3):** from P1 the database exists, but only migrations take a backup until the scheduled job runs on the Pi (P3). Pre-migration backups pile up in `<data dir>/backups/` with no rotation until then. Backups on the same SSD do not survive SSD failure: the runbook requires an off-device copy.
 
 ### Raspberry Pi / endpoints
 
@@ -89,7 +89,7 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | GitHub Actions pinned to full commit SHA; base images pinned by digest | implemented (P0) | [`ci.yml`](../../.github/workflows/ci.yml), `test_base_images_pinned_by_digest` |
 | Minimal dependencies; each new one is a Lane A change | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md) (Lanes) |
 
-**Residual risk (medium):** the build backend `uv_build` is fetched from PyPI by version range and is not hash-pinned. pip-audit only finds already-known vulnerabilities and needs network access. Updating the pins (digests, SHAs, lock) is manual, with no automated update PRs yet.
+**Residual risk (medium):** the build backend `uv_build` is fetched from PyPI by version range and is not hash-pinned. `alembic` brings `mako` (a template engine) into the runtime image, although only `alembic revision` uses it, in development. pip-audit only finds already-known vulnerabilities and needs network access. Updating the pins (digests, SHAs, lock) is manual, with no automated update PRs yet.
 
 ### Telegram bot
 

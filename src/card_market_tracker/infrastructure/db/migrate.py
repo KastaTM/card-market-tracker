@@ -40,6 +40,21 @@ def current_revision(engine: Engine) -> str | None:
         return MigrationContext.configure(conn).get_current_revision()
 
 
+def read_revision(path: Path) -> str | None:
+    """Revision of the database at `path`, opened read-only: never changes the file."""
+    if not path.exists():
+        return None
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alembic_version'"
+        ).fetchone()
+        row = conn.execute("SELECT version_num FROM alembic_version").fetchone() if exists else None
+    finally:
+        conn.close()
+    return str(row[0]) if row else None
+
+
 def upgrade(engine: Engine, revision: str = "head") -> None:
     command.upgrade(_config(engine), revision)
 
@@ -68,7 +83,7 @@ def backup_database(source: Path, backups_dir: Path, now: datetime | None = None
     partial = target.with_name(target.name + ".tmp")
     try:
         backups_dir.mkdir(parents=True, exist_ok=True)
-        src = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+        src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
         try:
             dst = sqlite3.connect(partial)
             try:
