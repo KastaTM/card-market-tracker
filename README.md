@@ -6,4 +6,14 @@ A personal market-intelligence platform for the Pokémon TCG (EU/Spain, EUR). It
 - [`docs/context.md`](docs/context.md) — source of truth: scope, domain, architecture, roadmap, operating model.
 - [`docs/STATUS.md`](docs/STATUS.md) — current phase and next action.
 
-Setup and usage commands arrive with INC-00-02 (Python project) and INC-00-04 (CLI); see the Commands table in `AGENTS.md`.
+## Development
+
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
+
+```
+uv sync                                  # install (CI uses: uv sync --locked)
+uv run python scripts/gates.py           # all gates -> gates.json + gates.md (same as: make gates)
+uv run python scripts/gates.py --fix --only format,lint   # same as: make fmt
+```
+
+More commands: the Commands table in `AGENTS.md`.
