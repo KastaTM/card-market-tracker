@@ -41,6 +41,10 @@ def _stub_audit(monkeypatch: pytest.MonkeyPatch, stdout: str, code: int) -> None
         return CompletedProcess(command, code, stdout, "")
 
     monkeypatch.setattr(gates, "run_command", fake_run)
+    monkeypatch.setattr(gates, "locked_requirements", lambda root: PINS)
+
+
+PINS = ["clean-lib==2.0.0", "example-lib==1.0.0"]
 
 
 def _root_with_ignores(tmp_path: Path, body: str) -> Path:
@@ -81,7 +85,9 @@ def test_active_ignore_with_reason_suppresses(
 def test_expired_ignore_does_not_suppress(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _stub_audit(monkeypatch, _audit_output(("GHSA-high-0001", [])), 1)
     body = '[[ignore]]\nid = "GHSA-high-0001"\nreason = "old"\nexpires = 2026-12-01\n'
-    assert gates.audit_check(_ctx(_root_with_ignores(tmp_path, body)))[0] == gates.FAIL
+    status, reason = gates.audit_check(_ctx(_root_with_ignores(tmp_path, body)))
+    assert status == gates.FAIL
+    assert "expired" in reason
 
 
 @pytest.mark.parametrize(
@@ -91,6 +97,8 @@ def test_expired_ignore_does_not_suppress(monkeypatch: pytest.MonkeyPatch, tmp_p
         '[[ignore]]\nid = "GHSA-x"\nreason = "r"\n',
         '[[ignore]]\nid = "GHSA-x"\nreason = "r"\nexpires = "soon"\n',
         "not toml [",
+        'ignore = "GHSA-x"\n',
+        '[[ignore]]\nid = "GHSA-x"\nreason = "r"\nexpires = 2027-01-31T10:00:00\n',
     ],
 )
 def test_invalid_ignore_file_is_fail(body: str, tmp_path: Path) -> None:
@@ -154,7 +162,14 @@ def test_security_gate_needs_both_checks(
 
 @pytest.mark.parametrize(
     ("path", "ignored"),
-    [(".env", True), (".env.local", True), (".env.production", True), (".env.example", False)],
+    [
+        (".env", True),
+        (".env.local", True),
+        (".env.production", True),
+        ("prod.env", True),
+        (".envrc", True),
+        (".env.example", False),
+    ],
 )
 def test_env_files_ignored_except_example(path: str, ignored: bool) -> None:
     result = subprocess.run(
@@ -170,3 +185,40 @@ def test_env_example_holds_placeholders_only() -> None:
         key, _, value = line.partition("=")
         assert key.startswith("CMT_"), line
         assert value == "" or (value.startswith("<") and value.endswith(">")), line
+
+
+def test_audit_with_no_locked_packages_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_audit(monkeypatch, _audit_output(), 0)
+    monkeypatch.setattr(gates, "locked_requirements", lambda root: [])
+    assert gates.audit_check(_ctx(_root_with_ignores(tmp_path, "ignore = []\n")))[0] == gates.FAIL
+
+
+def test_audit_nonzero_exit_without_findings_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_audit(monkeypatch, _audit_output(), 1)
+    assert gates.audit_check(_ctx(_root_with_ignores(tmp_path, "ignore = []\n")))[0] == gates.FAIL
+
+
+def test_audit_missing_packages_in_report_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_audit(monkeypatch, _audit_output(), 0)
+    monkeypatch.setattr(gates, "locked_requirements", lambda root: [*PINS, "other==1.0"])
+    status, reason = gates.audit_check(_ctx(_root_with_ignores(tmp_path, "ignore = []\n")))
+    assert status == gates.FAIL
+    assert "2 of 3" in reason
+
+
+def test_secret_gate_with_no_files_fails(tmp_path: Path) -> None:
+    status, reason = gates.secrets_check(_ctx(_git_repo_with_baseline(tmp_path)))
+    assert status == gates.FAIL
+    assert "no files" in reason
+
+
+def test_baseline_has_no_exclusion_filters() -> None:
+    baseline = json.loads((ROOT / gates.SECRETS_BASELINE).read_text(encoding="utf-8"))
+    filters = {f["path"] for f in baseline["filters_used"]}
+    assert not {f for f in filters if f.startswith("detect_secrets.filters.regex.")}

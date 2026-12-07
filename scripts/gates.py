@@ -173,25 +173,30 @@ def locked_requirements(root: Path) -> list[str]:
     )
 
 
-def _active_audit_ignores(root: Path, today: date) -> dict[str, str]:
-    """Ignored vulnerability IDs that have a reason and have not expired."""
+def _audit_ignores(root: Path, today: date) -> tuple[dict[str, str], set[str]]:
+    """(active ignores id -> reason, expired ids) from the ignore file."""
     path = root / AUDIT_IGNORE_FILE
     if not path.is_file():
-        return {}
+        return {}, set()
     try:
         entries = tomllib.loads(path.read_text(encoding="utf-8")).get("ignore", [])
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{AUDIT_IGNORE_FILE}: {exc}") from exc
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError(f"{AUDIT_IGNORE_FILE}: `ignore` must be a list of tables")
     active: dict[str, str] = {}
+    expired: set[str] = set()
     for entry in entries:
         vuln_id, reason, expires = entry.get("id"), entry.get("reason"), entry.get("expires")
         if not (isinstance(vuln_id, str) and isinstance(reason, str) and reason.strip()):
             raise ValueError(f"{AUDIT_IGNORE_FILE}: every entry needs `id` and a `reason`")
-        if not isinstance(expires, date):
+        if not isinstance(expires, date) or isinstance(expires, datetime):
             raise ValueError(f"{AUDIT_IGNORE_FILE}: {vuln_id} needs `expires = YYYY-MM-DD`")
         if expires >= today:
             active[vuln_id] = reason
-    return active
+        else:
+            expired.add(vuln_id)
+    return active, expired
 
 
 def audit_check(ctx: Context) -> tuple[str, str]:
@@ -200,12 +205,15 @@ def audit_check(ctx: Context) -> tuple[str, str]:
     pip-audit does not report severity, so this is stricter than "high/critical".
     """
     try:
-        ignores = _active_audit_ignores(ctx.root, ctx.today)
+        ignores, expired = _audit_ignores(ctx.root, ctx.today)
     except ValueError as exc:
         return FAIL, str(exc)
+    pins = locked_requirements(ctx.root)
+    if not pins:
+        return FAIL, "no packages found in uv.lock: nothing would be audited"
     with tempfile.TemporaryDirectory() as tmp:
         requirements = Path(tmp) / "requirements.txt"
-        requirements.write_text("\n".join(locked_requirements(ctx.root)) + "\n", encoding="utf-8")
+        requirements.write_text("\n".join(pins) + "\n", encoding="utf-8")
         command = _python_module(
             "pip_audit",
             "--requirement",
@@ -225,6 +233,7 @@ def audit_check(ctx: Context) -> tuple[str, str]:
     except (json.JSONDecodeError, KeyError, TypeError):
         return FAIL, f"pip-audit exit {result.returncode}: {_tail(result.stdout + result.stderr)}"
     found: list[str] = []
+    expired_hit = False
     ignored = 0
     for dep in dependencies:
         for vuln in dep.get("vulns", []):
@@ -232,9 +241,15 @@ def audit_check(ctx: Context) -> tuple[str, str]:
             if ids & ignores.keys():
                 ignored += 1
             else:
+                expired_hit = expired_hit or bool(ids & expired)
                 found.append(f"{dep['name']} {dep['version']} {vuln.get('id')}")
     if found:
-        return FAIL, "vulnerable: " + ", ".join(found)
+        hint = f" (an expired {AUDIT_IGNORE_FILE} entry no longer applies)" if expired_hit else ""
+        return FAIL, "vulnerable: " + ", ".join(found) + hint
+    if len(dependencies) != len(pins):
+        return FAIL, f"pip-audit reported {len(dependencies)} of {len(pins)} locked packages"
+    if result.returncode != 0 and ignored == 0:  # exit 1 is expected only for found vulns
+        return FAIL, f"pip-audit exit {result.returncode}: {_tail(result.stderr)}"
     return PASS, f"{len(dependencies)} packages, 0 vulnerabilities ({ignored} ignored)"
 
 
@@ -252,6 +267,8 @@ def secrets_check(ctx: Context) -> tuple[str, str]:
     targets = _scan_targets(ctx.root)
     if targets is None:
         return FAIL, "cannot list files with git"
+    if not targets:
+        return FAIL, "no files to scan: nothing would be checked"
     command = _python_module(
         "detect_secrets.pre_commit_hook", "--baseline", SECRETS_BASELINE, *targets
     )

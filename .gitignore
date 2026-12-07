@@ -21,4 +21,6 @@ gates.md
 # Secrets: never commit real environment files
 .env
 .env.*
+*.env
+.envrc
 !.env.example
