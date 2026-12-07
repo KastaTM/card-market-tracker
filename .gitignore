@@ -24,3 +24,6 @@ gates.md
 *.env
 .envrc
 !.env.example
+
+# Claude Code personal overrides (never shared)
+.claude/settings.local.json
