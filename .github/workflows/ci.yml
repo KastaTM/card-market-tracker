@@ -27,7 +27,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Build (no push)
-        run: docker buildx build --platform "${{ matrix.platform }}" --load --tag cmt:ci .
+        run: docker buildx build --platform "$PLATFORM" --load --tag cmt:ci .
+        env:
+          PLATFORM: ${{ matrix.platform }}
       - name: Smoke test
         run: |
           set -euo pipefail
@@ -36,7 +38,9 @@ jobs:
           echo "uid=$uid"
           test "$uid" != "0"
           docker run --rm cmt:ci cmt --version
-          docker run --rm --volume cmt-smoke:/data cmt:ci cmt healthcheck
+          # Same hardening as docker-compose.yml
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true --volume cmt-smoke:/data cmt:ci cmt healthcheck
           docker image inspect --format '{{json .Config.Healthcheck.Test}}' cmt:ci | grep -F '"cmt","healthcheck"'
         env:
           PLATFORM: ${{ matrix.platform }}

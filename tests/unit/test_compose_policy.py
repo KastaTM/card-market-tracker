@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,9 +20,14 @@ DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 def service() -> dict[str, Any]:
     docker = shutil.which("docker")
     if docker is None:
-        pytest.skip("docker CLI not installed (always present in CI)")
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail("docker CLI missing in CI: AC-12 evidence would be lost")
+        pytest.skip("docker CLI not installed locally (always present in CI)")
+    # --no-env-resolution / --no-interpolate: never load .env values into the output,
+    # so a failing assert can't print secrets.
+    command = [docker, "compose", "-f", str(ROOT / "docker-compose.yml"), "config"]
     result = subprocess.run(
-        [docker, "compose", "-f", str(ROOT / "docker-compose.yml"), "config", "--format", "json"],
+        [*command, "--no-env-resolution", "--no-interpolate", "--format", "json"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -37,7 +43,8 @@ def test_restart_policy(service: dict[str, Any]) -> None:
 
 
 def test_resource_limits(service: dict[str, Any]) -> None:
-    assert int(service["mem_limit"]) > 0
+    match = re.fullmatch(r"(\d+)([bkmg]?)", str(service["mem_limit"]).lower())
+    assert match and int(match.group(1)) > 0, service["mem_limit"]
     assert float(service["cpus"]) > 0
 
 
@@ -49,6 +56,7 @@ def test_runs_as_non_root_and_hardened(service: dict[str, Any]) -> None:
     uid = service["user"].split(":")[0]
     assert uid.isdigit() and int(uid) != 0
     assert service["read_only"] is True
+    assert service["init"] is True  # PID 1 forwards SIGTERM
     assert service["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in service["security_opt"]
 
@@ -90,6 +98,14 @@ def test_dockerignore_excludes_secrets_and_git() -> None:
 
 def test_ci_builds_and_smoke_tests_both_architectures() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    for needle in ("linux/amd64", "linux/arm64", "ubuntu-24.04-arm", "cmt healthcheck", "id -u"):
+    needles = (
+        "linux/amd64",
+        "linux/arm64",
+        "ubuntu-24.04-arm",
+        "cmt healthcheck",
+        "id -u",
+        "--read-only",
+    )
+    for needle in needles:
         assert needle in workflow, needle
     assert "docker push" not in workflow and "push: true" not in workflow

@@ -4,6 +4,7 @@ services:
     build: .
     image: card-market-tracker:local
     restart: unless-stopped
+    init: true # tini as PID 1: SIGTERM reaches the process, fast clean stops
     user: "10001:10001"
     read_only: true
     tmpfs:

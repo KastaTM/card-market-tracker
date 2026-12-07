@@ -160,6 +160,8 @@ def docker_gate(ctx: Context) -> tuple[str, str]:
     """The image is built and smoke-tested by the CI `docker` job; this reads its result."""
     result = os.environ.get(DOCKER_RESULT_ENV)
     if result is None:
+        if os.environ.get("GITHUB_ACTIONS"):
+            return FAIL, f"{DOCKER_RESULT_ENV} not set in CI: docker job result unknown"
         return NA, "Docker builds run in the CI docker job (amd64 + arm64), not locally"
     if result == "success":
         return PASS, "CI docker job: success"
