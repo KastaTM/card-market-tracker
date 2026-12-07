@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT — awaiting Owner approval |
+| Status | APPROVED by Owner 2026-12-08 (incl. OD-06). OD-01…OD-05 still open |
 | Drafted | 2026-12-08 by Orchestrator (skill `cmt-phase-contract`) |
 | Source | `docs/context.md` v2.4 §4, §5, §6, §11, §12 (P1 row), §13, §14.1, §15, Appendices A and E; P00 `decision.md` and `retro.md`; `docs/TECHNICAL_DEBT.md`; ADR-0001, ADR-0002 |
 | Baseline | `main` @ `d69a07ac2ec8f27c4e9067b3da88030be126ea5c` · `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `5b7f9d853e81a4dd24a9edf25e339f4e6085b07f72963e8ba148381760b8a86c` |
@@ -54,7 +54,7 @@ The context §12 P1 row, exactly, plus what it needs to exist (persistence and m
 | OD-03 | **First catalog source** for singles, from the sources rated `ALLOWED` by SPIKE-01-01. | SPIKE-01-01 verdicts | INC-01-06 |
 | OD-04 | Accept **ADR-0003 canonical identity scheme** (surrogate ID form, natural keys, candidate identity). | INC-01-01 PR | INC-01-03 |
 | OD-05 | Accept **ADR-0004 matching strategy** (match methods, confidence semantics, which outcomes auto-link vs. go to the queue). | INC-01-01 PR | INC-01-05 |
-| OD-06 | Approve new runtime dependencies: `sqlalchemy` 2.x and `alembic` (decided in context §7, listed for Lane A), `httpx` (§7 "Proposed"). Each must have ARM64 wheels. No other dependency without a new Owner OK. | This contract | INC-01-02 (sqlalchemy, alembic), INC-01-07 (httpx) |
+| OD-06 | **APPROVED by Owner 2026-12-08.** Approve new runtime dependencies: `sqlalchemy` 2.x and `alembic` (decided in context §7, listed for Lane A), `httpx` (§7 "Proposed"). Each must have ARM64 wheels. No other dependency without a new Owner OK. | This contract | INC-01-02 (sqlalchemy, alembic), INC-01-07 (httpx) |
 
 ## Architectural constraints
 - Domain code lives in `catalog/` (entities, value objects, repository **protocols**) and `normalization/` (matching). Neither imports `infrastructure` or `cli`; the existing `test_domain_does_not_import_infrastructure` must keep passing and cover both packages.

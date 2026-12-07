@@ -1,6 +1,6 @@
 # P01 — Catalog & canonical identity · Increment briefs
 
-Contract: `docs/phases/P01-catalog/contract.md` (status `DRAFT — awaiting Owner approval`). Template: context Appendix E.
+Contract: `docs/phases/P01-catalog/contract.md` (status `APPROVED` 2026-12-08). Template: context Appendix E.
 Every increment: test-first where code exists; fresh-context `reviewer` before the PR (+ `arq` for schema/identity/matching, + `sec` where stated); PR labelled `lane:A|B|C`; Increment Report (Appendix F) as PR body; STATUS row updated in the same PR; a recorded Orchestrator review comment on every Lane A PR before merge; stop, do not merge.
 `<source>` / `<id>` below = the source chosen by the Owner in OD-03. A brief that depends on an open Owner decision (OD-xx) must not start until the decision is recorded in STATUS.
 
