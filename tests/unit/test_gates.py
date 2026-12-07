@@ -70,9 +70,28 @@ def test_gate_exception_is_fail(tmp_path: Path) -> None:
     assert "tool crashed" in report["gates"][0]["reason"]
 
 
-def test_only_runs_selected_gates(tmp_path: Path) -> None:
-    _, report = _run(tmp_path, [_gate("a", gates.PASS), _gate("b", gates.FAIL)], "--only", "a")
-    assert [g["name"] for g in report["gates"]] == ["a"]
+def test_only_runs_selected_gates_and_writes_no_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    selected = [_gate("a", gates.PASS), _gate("b", gates.FAIL)]
+    code = gates.main(["--only", "a"], gates=selected, root=tmp_path, out_dir=tmp_path)
+    assert code == 0
+    assert "PASS  a" in capsys.readouterr().out
+    assert not (tmp_path / "gates.json").exists()
+    assert not (tmp_path / "gates.md").exists()
+
+
+def test_fix_run_writes_no_report(tmp_path: Path) -> None:
+    gates.main(["--fix"], gates=[_gate("a", gates.PASS)], root=tmp_path, out_dir=tmp_path)
+    assert not (tmp_path / "gates.json").exists()
+
+
+@pytest.mark.parametrize("value", ["", ",", " , "])
+def test_empty_only_is_rejected(value: str, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        gates.main(["--only", value], gates=[_gate("a", gates.PASS)], out_dir=tmp_path)
+    assert excinfo.value.code == 2
+    assert not (tmp_path / "gates.json").exists()
 
 
 def test_unknown_gate_is_rejected(tmp_path: Path) -> None:
@@ -138,7 +157,7 @@ def test_command_status_uses_exit_code(code: int, expected: str, tmp_path: Path)
         ("format", True, ["ruff", "format", "."]),
         ("lint", False, ["ruff", "check", "."]),
         ("lint", True, ["ruff", "check", "--fix", "."]),
-        ("types", False, ["mypy", "--strict", "src/"]),
+        ("types", False, ["mypy", "--strict", "src/", "scripts/"]),
     ],
 )
 def test_command_gates_build_expected_commands(

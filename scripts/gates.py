@@ -5,8 +5,9 @@ Run it the same way everywhere:
     uv run python scripts/gates.py --only tests,coverage
     uv run python scripts/gates.py --fix --only format,lint
 
-Writes gates.json and gates.md next to the repo root (or --out-dir) and exits
-non-zero if any gate is FAIL. A gate that cannot be verified is a FAIL.
+A full run (no --only, no --fix) writes gates.json and gates.md at the repo root
+(or --out-dir); partial and --fix runs only print. Exits non-zero if any gate is
+FAIL. A gate that cannot be verified is a FAIL.
 """
 
 from __future__ import annotations
@@ -122,7 +123,7 @@ def lint_gate(ctx: Context) -> tuple[str, str]:
 
 
 def types_gate(ctx: Context) -> tuple[str, str]:
-    return command_status(_python_module("mypy", "--strict", "src/"), ctx.root)
+    return command_status(_python_module("mypy", "--strict", "src/", "scripts/"), ctx.root)
 
 
 def tests_gate(ctx: Context) -> tuple[str, str]:
@@ -183,11 +184,12 @@ def _run_gate(gate: Gate, ctx: Context) -> GateResult:
         status, reason = FAIL, f"invalid status {status!r}"
     if status == NA and not reason:
         status, reason = FAIL, "N/A without a reason"
+    duration = round(time.perf_counter() - start, 3)
     try:
         version = gate.version()
     except Exception:
         version = None
-    return GateResult(gate.name, status, reason, round(time.perf_counter() - start, 3), version)
+    return GateResult(gate.name, status, reason, duration, version)
 
 
 def _git_sha(root: Path) -> str:
@@ -229,11 +231,13 @@ def main(
     args = parser.parse_args(argv)
 
     selected = available
-    if args.only:
+    if args.only is not None:
         wanted = [n.strip() for n in args.only.split(",") if n.strip()]
         unknown = sorted(set(wanted) - set(names))
         if unknown:
             parser.error("unknown gate(s): " + ", ".join(unknown))
+        if not wanted:
+            parser.error("--only needs at least one gate name")
         selected = tuple(g for g in available if g.name in wanted)
 
     base = root or ROOT
@@ -241,14 +245,16 @@ def main(
     ctx = Context(root=base, fix=args.fix)
     results = [_run_gate(gate, ctx) for gate in selected]
 
+    full_run = args.only is None and not args.fix
     report: dict[str, object] = {
         "git_sha": _git_sha(base),
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "gates": [r.__dict__ for r in results],
     }
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "gates.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    (target / "gates.md").write_text(_markdown(report, results), encoding="utf-8")
+    if full_run:  # partial or --fix runs are never evidence: they write no report
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "gates.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (target / "gates.md").write_text(_markdown(report, results), encoding="utf-8")
 
     for r in results:
         print(f"{r.status:<4}  {r.name:<12} {r.reason.splitlines()[0] if r.reason else ''}")
