@@ -4,12 +4,17 @@ version = "0.0.1"
 description = "Personal market-intelligence platform for the Pokémon TCG (EU/Spain, EUR)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+]
 
-[tool.uv]
-# No build backend yet: the package is not installed, tests import it from src/.
-# INC-00-04 adds the build backend together with the `cmt` entry point.
-package = false
+[project.scripts]
+cmt = "card_market_tracker.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13"]
+build-backend = "uv_build"
 
 [tool.ruff]
 target-version = "py312"
@@ -25,7 +30,7 @@ strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "scripts"]
+pythonpath = ["scripts"]
 addopts = ["-ra", "--import-mode=importlib", "--strict-markers"]
 
 [tool.coverage.run]

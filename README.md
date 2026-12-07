@@ -14,6 +14,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
 uv sync                                  # install (CI uses: uv sync --locked)
 uv run python scripts/gates.py           # all gates -> gates.json + gates.md (same as: make gates)
 uv run python scripts/gates.py --fix --only format,lint   # same as: make fmt
+uv run cmt --version
+uv run cmt healthcheck                   # JSON status; exit 0 healthy, 1 unhealthy, 2 config error
 ```
 
 More commands: the Commands table in `AGENTS.md`.
