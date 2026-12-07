@@ -8,7 +8,7 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 | INC-00-02 — Python project, gates script, CI | A | merged | #2 | CI green on head |
 | INC-00-03 — Security gates and secrets hygiene | A | merged | #3 | CI green on head |
 | O-1 — Owner: enable branch protection | Owner action | done | — | Applied 2026-12-07 by the Executor via `gh api` with Owner OK |
-| INC-00-04 — Config, logging, metric catalog, CLI | A | in review | — | Gates PASS locally |
+| INC-00-04 — Config, logging, metric catalog, CLI | A | in review | #4 | Gates PASS locally |
 | INC-00-05 — Docker multi-arch + ARM64 smoke test | A | planned | — | |
 | INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | planned | — | |
 | SPIKE-00-01 — Third-party tooling evaluation | C | planned | — | |
