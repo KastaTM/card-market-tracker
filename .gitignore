@@ -17,3 +17,8 @@ gates.md
 
 # Local-only legacy history (INC-00-01, Owner decision)
 /_legacy/
+
+# Secrets: never commit real environment files
+.env
+.env.*
+!.env.example

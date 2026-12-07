@@ -120,7 +120,7 @@ def test_default_gate_set() -> None:
     ]
 
 
-@pytest.mark.parametrize("name", ["security", "docker"])
+@pytest.mark.parametrize("name", ["docker"])
 def test_pending_gates_are_na_with_reason(name: str, tmp_path: Path) -> None:
     gate = next(g for g in gates.DEFAULT_GATES if g.name == name)
     status, reason = gate.run(gates.Context(root=tmp_path))

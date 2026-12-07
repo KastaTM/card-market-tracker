@@ -18,15 +18,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PASS, FAIL, NA = "PASS", "FAIL", "N/A"
 COVERAGE_MIN = 80.0
 MAX_REASON_CHARS = 2000
+AUDIT_IGNORE_FILE = "audit-ignore.toml"
+SECRETS_BASELINE = ".secrets.baseline"
+SECRET_SCAN_EXCLUDE = frozenset({"uv.lock", SECRETS_BASELINE})
 
 REQUIRED_DOCS = (
     "AGENTS.md",
@@ -53,6 +57,7 @@ class Context:
     root: Path
     fix: bool = False
     coverage_percent: float | None = None
+    today: date = field(default_factory=lambda: datetime.now(UTC).date())
 
 
 GateFn = Callable[[Context], tuple[str, str]]
@@ -158,6 +163,114 @@ def docs_layout_gate(ctx: Context) -> tuple[str, str]:
     return (FAIL, "missing: " + ", ".join(missing)) if missing else (PASS, "")
 
 
+def locked_requirements(root: Path) -> list[str]:
+    """Every third-party package pinned in uv.lock, as `name==version` lines."""
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    return sorted(
+        f"{pkg['name']}=={pkg['version']}"
+        for pkg in lock.get("package", [])
+        if "version" in pkg and not {"virtual", "editable"} & set(pkg.get("source", {}))
+    )
+
+
+def _active_audit_ignores(root: Path, today: date) -> dict[str, str]:
+    """Ignored vulnerability IDs that have a reason and have not expired."""
+    path = root / AUDIT_IGNORE_FILE
+    if not path.is_file():
+        return {}
+    try:
+        entries = tomllib.loads(path.read_text(encoding="utf-8")).get("ignore", [])
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{AUDIT_IGNORE_FILE}: {exc}") from exc
+    active: dict[str, str] = {}
+    for entry in entries:
+        vuln_id, reason, expires = entry.get("id"), entry.get("reason"), entry.get("expires")
+        if not (isinstance(vuln_id, str) and isinstance(reason, str) and reason.strip()):
+            raise ValueError(f"{AUDIT_IGNORE_FILE}: every entry needs `id` and a `reason`")
+        if not isinstance(expires, date):
+            raise ValueError(f"{AUDIT_IGNORE_FILE}: {vuln_id} needs `expires = YYYY-MM-DD`")
+        if expires >= today:
+            active[vuln_id] = reason
+    return active
+
+
+def audit_check(ctx: Context) -> tuple[str, str]:
+    """pip-audit over uv.lock. Any known vulnerability fails unless actively ignored.
+
+    pip-audit does not report severity, so this is stricter than "high/critical".
+    """
+    try:
+        ignores = _active_audit_ignores(ctx.root, ctx.today)
+    except ValueError as exc:
+        return FAIL, str(exc)
+    with tempfile.TemporaryDirectory() as tmp:
+        requirements = Path(tmp) / "requirements.txt"
+        requirements.write_text("\n".join(locked_requirements(ctx.root)) + "\n", encoding="utf-8")
+        command = _python_module(
+            "pip_audit",
+            "--requirement",
+            str(requirements),
+            "--no-deps",
+            "--disable-pip",
+            "--strict",
+            "--format",
+            "json",
+            "--progress-spinner",
+            "off",
+        )
+        result = run_command(command, ctx.root)
+    try:
+        report = json.loads(result.stdout)
+        dependencies = report["dependencies"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return FAIL, f"pip-audit exit {result.returncode}: {_tail(result.stdout + result.stderr)}"
+    found: list[str] = []
+    ignored = 0
+    for dep in dependencies:
+        for vuln in dep.get("vulns", []):
+            ids = {vuln.get("id"), *vuln.get("aliases", [])}
+            if ids & ignores.keys():
+                ignored += 1
+            else:
+                found.append(f"{dep['name']} {dep['version']} {vuln.get('id')}")
+    if found:
+        return FAIL, "vulnerable: " + ", ".join(found)
+    return PASS, f"{len(dependencies)} packages, 0 vulnerabilities ({ignored} ignored)"
+
+
+def _scan_targets(root: Path) -> list[str] | None:
+    result = run_command(["git", "ls-files", "-co", "--exclude-standard"], root)
+    if result.returncode != 0:
+        return None
+    return [p for p in result.stdout.splitlines() if p and p not in SECRET_SCAN_EXCLUDE]
+
+
+def secrets_check(ctx: Context) -> tuple[str, str]:
+    """detect-secrets over tracked and untracked (not ignored) files vs the baseline."""
+    if not (ctx.root / SECRETS_BASELINE).is_file():
+        return FAIL, f"missing {SECRETS_BASELINE}"
+    targets = _scan_targets(ctx.root)
+    if targets is None:
+        return FAIL, "cannot list files with git"
+    command = _python_module(
+        "detect_secrets.pre_commit_hook", "--baseline", SECRETS_BASELINE, *targets
+    )
+    status, reason = command_status(command, ctx.root)
+    return status, reason or f"{len(targets)} files clean"
+
+
+def security_gate(ctx: Context) -> tuple[str, str]:
+    audit_status, audit_reason = audit_check(ctx)
+    secrets_status, secrets_reason = secrets_check(ctx)
+    status = PASS if audit_status == secrets_status == PASS else FAIL
+    return status, f"audit: {audit_reason}; secrets: {secrets_reason}"
+
+
+def _security_versions() -> str | None:
+    audit, secrets = tool_version("pip_audit"), tool_version("detect_secrets")
+    return f"{audit}; detect-secrets {secrets}" if audit and secrets else None
+
+
 def _pending(reason: str) -> GateFn:
     return lambda ctx: (NA, reason)
 
@@ -169,7 +282,7 @@ DEFAULT_GATES: tuple[Gate, ...] = (
     Gate("tests", tests_gate, lambda: tool_version("pytest")),
     Gate("coverage", coverage_gate, lambda: tool_version("coverage")),
     Gate("docs-layout", docs_layout_gate, lambda: "builtin"),
-    Gate("security", _pending("security tools arrive in INC-00-03"), lambda: None),
+    Gate("security", security_gate, _security_versions),
     Gate("docker", _pending("no Docker image until INC-00-05"), lambda: None),
 )
 
