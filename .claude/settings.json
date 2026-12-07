@@ -12,11 +12,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|NotebookRead|Grep|Bash|PowerShell",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|NotebookRead|Grep|Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal",
         "hooks": [
           {
             "type": "command",
-            "command": "python \"$CLAUDE_PROJECT_DIR/scripts/hooks/cmt_hooks.py\" pre-tool-use"
+            "command": "python \"$CLAUDE_PROJECT_DIR/scripts/hooks/cmt_hooks.py\" pre-tool-use || exit 2"
           }
         ]
       }

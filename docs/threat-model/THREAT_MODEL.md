@@ -22,11 +22,11 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Logging rules: no raw `ValidationError`; silence or redact third-party loggers that print secret URLs (httpx + Telegram) | implemented (P0) as a rule; enforced in P6 | [`ARCHITECTURE.md`](../ARCHITECTURE.md#logging-and-metrics) |
 | `.env` never enters the Docker build context or image | implemented (P0) | [`.dockerignore`](../../.dockerignore), `test_dockerignore_excludes_secrets_and_git` in [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) |
 | Compose policy tests never resolve `.env` values into output | implemented (P0) | [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) (`--no-env-resolution --no-interpolate`) |
-| Agent hooks block reading or editing `.env*` | planned (P0, INC-00-07) | — |
+| Agent hooks block reading or editing secret files (`.env*` except `.env.example`, keys, `.netrc`, `credentials.json`) in file tools, Grep and shell commands | implemented (P0); shell part is a heuristic (TD-007) | [`cmt_hooks.py`](../../scripts/hooks/cmt_hooks.py), [`settings.json`](../../.claude/settings.json), `test_secret_read_is_blocked`, `test_command_is_blocked` in [`test_hooks.py`](../../tests/tooling/test_hooks.py) |
 
 | Owner account: 2FA on GitHub; a secret that reaches git history is **revoked and rotated** at the provider (rewriting history is not a fix: the repo is public) | Owner | — |
 
-**Residual risk (medium):** on the Pi the token sits in plain text in `.env`, so anyone with shell access to the Pi has it. A leaked token must be revoked through BotFather; that procedure is not written yet (add it with P6). Until INC-00-07, keeping agents out of `.env` depends on instructions (`AGENTS.md`, `CLAUDE.md`), not on a technical block.
+**Residual risk (medium):** on the Pi the token sits in plain text in `.env`, so anyone with shell access to the Pi has it. A leaked token must be revoked through BotFather; that procedure is not written yet (add it with P6). Hooks now block the file tools technically. Shell commands are only matched by heuristics, which an obfuscated command can bypass (TD-007), and the hooks only protect Claude Code sessions in this folder.
 
 ### Database / history
 
@@ -116,7 +116,8 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 |---|---|---|
 | Any new skill, plugin, MCP server or hook is a Lane A change, pinned or vendored and fully reviewed | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md), [`THIRD_PARTY_SKILLS.md`](../THIRD_PARTY_SKILLS.md) |
 | Third-party tooling evaluated before any adoption | planned (P0, SPIKE-00-01) | [`THIRD_PARTY_SKILLS.md`](../THIRD_PARTY_SKILLS.md) |
-| Hooks block `.env` access and edits to protected files | planned (P0, INC-00-07) | — |
+| Hooks block secret access and edits to the context file, accepted ADRs, `decision.md` and secret files; fail closed on errors or a missing interpreter; STATUS injected at session start; lint + unit tests at stop | implemented (P0) | [`cmt_hooks.py`](../../scripts/hooks/cmt_hooks.py), `test_protected_edit_is_blocked`, `test_pre_tool_use_unusable_payload_blocks`, `test_session_start_injects_status`, `test_stop_red_checks_block` |
+| Subagents with least tools: `reviewer` and `sec` have no edit tools | implemented (P0); Bash restraint and `arq` docs-only limit are prompt-only (TD-007) | [`.claude/agents/`](../../.claude/agents/reviewer.md), `test_agent_matches_context_roster` |
 | CI token least privilege: `permissions: contents: read`, `persist-credentials: false`, no CI agents | implemented (P0) | [`ci.yml`](../../.github/workflows/ci.yml) |
 | `main` protected: PR required, checks `gates` + `docker (linux/amd64)` + `docker (linux/arm64)`, applies to admins, no force-push or deletion | implemented (P0) | `gh api repos/KastaTM/card-market-tracker/branches/main/protection` on 2026-12-07: `required_checks: gates, docker (linux/amd64), docker (linux/arm64)`, `strict: true`, `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false` |
 | Fresh-context review of every increment | implemented (P0) as process | Increment Reports |

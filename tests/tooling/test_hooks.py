@@ -302,8 +302,11 @@ def test_settings_wire_every_context_hook() -> None:
     }
     for event, subcommand in expected.items():
         commands = [h["command"] for entry in hooks[event] for h in entry["hooks"]]
-        assert any("scripts/hooks/cmt_hooks.py" in c and c.endswith(subcommand) for c in commands)
+        assert any("scripts/hooks/cmt_hooks.py" in c and f" {subcommand}" in c for c in commands)
+    pre_command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+    assert pre_command.endswith("pre-tool-use || exit 2")  # missing interpreter blocks
     pre_matcher = hooks["PreToolUse"][0]["matcher"]
+    assert {"Monitor", "mcp__terminal__run_in_terminal"} <= set(pre_matcher.split("|"))
     for tool in (
         "Edit",
         "Write",
@@ -370,3 +373,154 @@ def test_stop_reports_tool_that_cannot_run(monkeypatch: pytest.MonkeyPatch, proj
 
     monkeypatch.setattr(cmt_hooks, "run", fake)
     assert cmt_hooks.stop({}, project) == 2
+
+
+def test_stop_runs_checks_when_git_is_missing(
+    monkeypatch: pytest.MonkeyPatch, project: Path
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake(command: list[str], cwd: Path) -> CompletedProcess[str]:
+        calls.append(command)
+        if command[0] == "git":
+            raise OSError("git not found")
+        return CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(cmt_hooks, "run", fake)
+    assert cmt_hooks.stop({}, project) == 0
+    assert len(calls) == 3  # git attempt, then lint and unit tests still ran
+
+
+# --- Fail closed (review findings) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "[1, 2]", "not json", '{"tool_input": {}}'])
+def test_pre_tool_use_unusable_payload_blocks(
+    raw: str, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    assert cmt_hooks.main(["cmt_hooks.py", "pre-tool-use"]) == 2
+
+
+def test_pre_tool_use_non_dict_tool_input_blocks(project: Path) -> None:
+    payload = {"tool_name": "Edit", "tool_input": "x"}
+    assert cmt_hooks.pre_tool_use_reason(payload, project) is not None
+
+
+def test_pre_tool_use_internal_error_blocks(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(payload: dict[str, Any], root: Path) -> str | None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(cmt_hooks, "pre_tool_use_reason", boom)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"tool_name": "Read", "tool_input": {}}'))
+    assert cmt_hooks.main(["cmt_hooks.py", "pre-tool-use"]) == 2
+
+
+def test_unreadable_adr_is_protected(project: Path) -> None:
+    (project / "docs" / "adr" / "0003-binary.md").write_bytes(b"\xff\xfe\x00")
+    assert _pre(project, "Edit", file_path="docs/adr/0003-binary.md") is not None
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["| Status | **Accepted** |", "| Status | Accepted (2026-12-07) |", "|Status|accepted|"],
+)
+def test_accepted_adr_status_variants(status: str, project: Path) -> None:
+    (project / "docs" / "adr" / "0004-v.md").write_text(f"# 0004 — V\n\n{status}\n", "utf-8")
+    assert _pre(project, "Edit", file_path="docs/adr/0004-v.md") is not None
+
+
+@pytest.mark.parametrize("adr", ["0001-packaging-with-uv.md", "0002-sqlite-wal-for-mvp.md"])
+def test_real_accepted_adrs_are_protected(adr: str) -> None:
+    assert _pre(ROOT, "Write", file_path=str(ROOT / "docs" / "adr" / adr)) is not None
+
+
+# --- Path tricks ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "docs/context.md::$DATA",
+        "docs/context.md.",
+        ".claude/worktrees/x/docs/context.md",
+        ".env.",
+        ".env::$DATA",
+    ],
+)
+def test_path_tricks_are_blocked(raw: str, project: Path) -> None:
+    assert _pre(project, "Edit", file_path=raw) is not None
+
+
+def test_long_path_prefix_is_blocked(project: Path) -> None:
+    raw = "\\\\?\\" + str(project / "docs" / "context.md")
+    assert _pre(project, "Edit", file_path=raw) is not None
+
+
+def test_symlink_to_protected_file_is_blocked(project: Path) -> None:
+    link = project / "notes.md"
+    try:
+        link.symlink_to(project / "docs" / "context.md")
+    except OSError:
+        pytest.skip("symlinks need extra privileges on this platform")
+    assert _pre(project, "Edit", file_path=str(link)) is not None
+
+
+@pytest.mark.parametrize("name", [".netrc", "credentials.json", ".pgpass"])
+def test_more_secret_names_are_blocked(name: str, project: Path) -> None:
+    assert _pre(project, "Read", file_path=name) is not None
+
+
+def test_grep_secret_glob_is_blocked(project: Path) -> None:
+    assert _pre(project, "Grep", pattern="x", glob=".e*") is not None
+
+
+# --- Shell: misses and false positives -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout main -- docs/context.md",
+        "git restore docs/context.md",
+        "perl -pi -e 's/a/b/' docs/context.md",
+        "sed --in-place 's/a/b/' docs/context.md",
+        "ln -sf /tmp/x docs/context.md",
+        "rm docs/adr/*.md",
+        "cat .e*",
+    ],
+)
+def test_more_shell_writes_are_blocked(command: str, project: Path) -> None:
+    assert _pre(project, "Bash", command=command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git check-ignore -v .env",
+        "jq '.data.key' f.json",
+        'grep -rn "settings.key" src',
+        'grep "\\.env" .gitignore',
+        "git diff main -- docs/context.md > review.txt",
+        'echo "$f -> $?" docs/adr/0001-accepted.md',
+        "git commit -F msg.txt  # mentions docs/context.md <noreply@example.com>",
+    ],
+)
+def test_review_false_positives_are_allowed(command: str, project: Path) -> None:
+    assert _pre(project, "Bash", command=command) is None
+
+
+@pytest.mark.parametrize("tool", ["Monitor", "mcp__terminal__run_in_terminal"])
+def test_other_command_tools_are_checked(tool: str, project: Path) -> None:
+    assert _pre(project, tool, command="cat .env") is not None
+
+
+def test_post_edit_skips_files_outside_project(
+    monkeypatch: pytest.MonkeyPatch, project: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    calls = _record(monkeypatch)
+    outside = tmp_path_factory.mktemp("elsewhere") / "scratch.py"
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(outside)}}
+    assert cmt_hooks.post_edit(payload, project) == 0
+    assert calls == []
