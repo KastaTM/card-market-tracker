@@ -29,7 +29,7 @@ Evidence base: `origin/main` at `47d7a48552bc4bcfee5a445b3b8cffc84240c8d3`. CI o
 
 - INC-00-01 to 00-07 and SPIKE-00-01: Claude Opus 5.5 (the app's session model). INC-00-01 to 00-05 deviate from the contract profile (Sonnet 5.5 · medium).
 - INC-00-08: Claude Sonnet 5.5. Eval subagents: Sonnet. Reviewer: the `reviewer` subagent, whose definition sets `opus` (the PR #9 body wrongly says Sonnet).
-- Independent review: a fresh-context subagent on every PR (Sonnet for #7). PR #6 had a security-focused one. Specialists: `investigador` (SPIKE-00-01), `reviewer` (INC-00-08). `sec`, `arq`, `qa` and `sre` were not used.
+- Independent review: a fresh-context subagent on every PR (Sonnet for #7, which deviates from the contract's Opus 5.5 · high for reviewers). PR #6 had a security-focused one. Specialists: `investigador` (SPIKE-00-01), `reviewer` (INC-00-08). `sec`, `arq`, `qa` and `sre` were not used.
 
 ## Objectives
 
