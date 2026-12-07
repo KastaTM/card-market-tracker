@@ -511,6 +511,41 @@ def test_review_false_positives_are_allowed(command: str, project: Path) -> None
     assert _pre(project, "Bash", command=command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-Content .\\.env",
+        "Get-Content ..\\.env",
+        "Get-Content ..\\..\\.env.local",
+        'Get-Content ".\\.env"',
+        "type config\\.env",
+        "gc C:\\cmt\\.env",
+        'gc "$root\\.env"',
+        'gc "$(pwd)\\.env"',
+        "gc 'my dir'\\.env",
+        "cat \\.env",
+        "gc .\\.env*",
+        "cmd /c type .^\\.env",  # ^ is the cmd.exe escape, not a regex anchor
+        "rg 'config\\.env'",  # same shape as a path: blocked on purpose
+    ],
+)
+def test_backslash_secret_paths_are_blocked(command: str, project: Path) -> None:
+    assert _pre(project, "PowerShell", command=command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep '\\.env' .gitignore",
+        'grep "^\\.env$" .gitignore',
+        'grep -E "(dist|\\.env)" .gitignore',
+        "Select-String -Pattern '\\.env\\.example' README.md",
+    ],
+)
+def test_regex_escaped_env_pattern_is_allowed(command: str, project: Path) -> None:
+    assert _pre(project, "Bash", command=command) is None
+
+
 @pytest.mark.parametrize("tool", ["Monitor", "mcp__terminal__run_in_terminal"])
 def test_other_command_tools_are_checked(tool: str, project: Path) -> None:
     assert _pre(project, tool, command="cat .env") is not None

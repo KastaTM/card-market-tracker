@@ -50,9 +50,13 @@ _PROTECTED_REL = (
 _ADR_REL = re.compile(r"(^|/)docs/adr/\d{4}-[^/]+\.md$")
 
 # --- shell heuristics -----------------------------------------------------------------
+# A dot name starts here. A backslash before it is a Windows path separator, except where a
+# search pattern opens ('\., "^\., (a|\.): there it is a regex escape. Anywhere else it is
+# read as a path, so 'a\.env' is blocked even when it was meant as a pattern.
+_DOT_START = r"(?<![\w.-])(?<![\s=(]['\"]\\)(?<!['\"]\^\\)(?<![(|]\\)"
 _SHELL_SECRET = re.compile(
-    r"(?<![\w.\\-])\.env(?!\.example\b)(?:\.[\w-]+)*(?![\w.-])"  # .env, .env.local (not .example)
-    r"|(?<![\w.\\-])\.e(?:nv?)?[*?]"  # globs such as .e* or .env*
+    _DOT_START + r"\.env(?!\.example\b)(?:\.[\w-]+)*(?![\w.-])"  # .env, .env.local (not .example)
+    r"|" + _DOT_START + r"\.e(?:nv?)?[*?]"  # globs such as .e* or .env*
     r"|[\w-]+\.env(?![\w.-])"  # prod.env
     r"|\.envrc\b|\.netrc\b|\.pgpass\b|\bcredentials\.json\b"
     r"|\bid_(?:rsa|dsa|ecdsa|ed25519)\b"
