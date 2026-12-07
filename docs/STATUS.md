@@ -12,8 +12,8 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 | INC-00-05 — Docker multi-arch + ARM64 smoke test | A | merged | #5 | CI green on head (amd64 + native arm64) |
 | INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | merged | #6 | CI green on head; ADR-0001/0002 Accepted |
 | SPIKE-00-01 — Third-party tooling evaluation | C | merged | #7 | CI green on head; PSC-S3 accepted by the Owner (PR #7 report) |
-| INC-00-07 — Agent tooling: hooks, subagents, REVIEW.md | A | in review | #8 | Hooks active in the Executor session |
-| INC-00-08 — Project skills | A | planned | — | |
+| INC-00-07 — Agent tooling: hooks, subagents, REVIEW.md | A | merged | #8 | CI green on head `681f54d`; hooks active in the Executor session |
+| INC-00-08 — Project skills | A | in review | — | |
 
 Open rework: none
 Blockers / waiting on Owner: INC-00-01 review and merge; `lane:` labels.

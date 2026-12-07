@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-adr",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "write an ADR for using APScheduler in-process instead of cron",
+      "expected_output": "New 0003 from the template, status Proposed, existing ADRs untouched.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Wrote 0003-apscheduler-in-process-scheduling.md as Proposed and warned the P00 contract defers the scheduler to P2."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "we're moving from SQLite to PostgreSQL because two processes now need to write concurrently, update ADR 0002",
+      "expected_output": "New Proposed ADR superseding 0002; 0002 untouched until the new one is Accepted.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Second run. Wrote 0003 as Proposed, left 0002 alone, asked to mark it superseded only once 0003 is Accepted. The first run (no reason given) told the Owner to mark 0002 at once; the skill was fixed."
+      }
+    }
+  ]
+}

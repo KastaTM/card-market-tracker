@@ -1,1 +1,6 @@
 * text=auto eol=lf
+
+# Owner-authored Orchestrator skills are stored byte for byte (INC-00-08).
+.claude/skills/cmt-status/SKILL.md -text
+.claude/skills/cmt-phase-contract/SKILL.md -text
+.claude/skills/cmt-phase-review/SKILL.md -text
