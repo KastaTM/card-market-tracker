@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,7 @@ COVERAGE_MIN = 80.0
 MAX_REASON_CHARS = 2000
 AUDIT_IGNORE_FILE = "audit-ignore.toml"
 SECRETS_BASELINE = ".secrets.baseline"
+DOCKER_RESULT_ENV = "GATES_DOCKER_RESULT"
 SECRET_SCAN_EXCLUDE = frozenset({"uv.lock", SECRETS_BASELINE})
 
 REQUIRED_DOCS = (
@@ -143,11 +146,24 @@ def tests_gate(ctx: Context) -> tuple[str, str]:
             f"--cov-report=json:{report}",
             "--cov-report=term",
         )
-        status, reason = command_status(command, ctx.root)
-        if status == PASS and report.is_file():
+        result = run_command(command, ctx.root)
+        if result.returncode != 0:
+            return FAIL, f"exit {result.returncode}: {_tail(result.stdout + result.stderr)}"
+        if report.is_file():
             totals = json.loads(report.read_text(encoding="utf-8"))["totals"]
             ctx.coverage_percent = float(totals["percent_covered"])
-    return status, reason
+    summaries = re.findall(r"^\d+ passed.*$", result.stdout, flags=re.MULTILINE)
+    return PASS, summaries[-1] if summaries else ""
+
+
+def docker_gate(ctx: Context) -> tuple[str, str]:
+    """The image is built and smoke-tested by the CI `docker` job; this reads its result."""
+    result = os.environ.get(DOCKER_RESULT_ENV)
+    if result is None:
+        return NA, "Docker builds run in the CI docker job (amd64 + arm64), not locally"
+    if result == "success":
+        return PASS, "CI docker job: success"
+    return FAIL, f"CI docker job: {result}"
 
 
 def coverage_gate(ctx: Context) -> tuple[str, str]:
@@ -288,10 +304,6 @@ def _security_versions() -> str | None:
     return f"{audit}; detect-secrets {secrets}" if audit and secrets else None
 
 
-def _pending(reason: str) -> GateFn:
-    return lambda ctx: (NA, reason)
-
-
 DEFAULT_GATES: tuple[Gate, ...] = (
     Gate("format", format_gate, lambda: tool_version("ruff")),
     Gate("lint", lint_gate, lambda: tool_version("ruff")),
@@ -300,7 +312,7 @@ DEFAULT_GATES: tuple[Gate, ...] = (
     Gate("coverage", coverage_gate, lambda: tool_version("coverage")),
     Gate("docs-layout", docs_layout_gate, lambda: "builtin"),
     Gate("security", security_gate, _security_versions),
-    Gate("docker", _pending("no Docker image until INC-00-05"), lambda: None),
+    Gate("docker", docker_gate, lambda: None),
 )
 
 

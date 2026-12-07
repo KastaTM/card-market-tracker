@@ -9,10 +9,46 @@ permissions:
   contents: read
 
 jobs:
+  docker:
+    name: docker (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm # native ARM64 runner (public repo), no QEMU
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build (no push)
+        run: docker buildx build --platform "${{ matrix.platform }}" --load --tag cmt:ci .
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Architecture}}' cmt:ci)" = "${PLATFORM#linux/}"
+          uid="$(docker run --rm cmt:ci id -u)"
+          echo "uid=$uid"
+          test "$uid" != "0"
+          docker run --rm cmt:ci cmt --version
+          docker run --rm --volume cmt-smoke:/data cmt:ci cmt healthcheck
+          docker image inspect --format '{{json .Config.Healthcheck.Test}}' cmt:ci | grep -F '"cmt","healthcheck"'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+
   gates:
     name: gates
+    needs: docker
+    if: ${{ always() }} # still report: a failed docker job becomes a FAIL in gates.json
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      GATES_DOCKER_RESULT: ${{ needs.docker.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
