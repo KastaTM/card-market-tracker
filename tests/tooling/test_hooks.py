@@ -549,6 +549,15 @@ def test_post_edit_skips_files_outside_project(
         "echo x >| {}",
         'echo x 2>| "{}"',
         "true &&>{}",
+        "exec 3<>{}",
+        "echo x 10>{}",
+        "(echo x >{})",
+        "echo $(make >{})",
+        "echo `make >{}`",
+        "make >{}>build.log",
+        "echo x >$(pwd)/{}",
+        'echo x >"$(git rev-parse --show-toplevel)"/{}',
+        "echo x >`pwd`/{}",
     ],
 )
 def test_redirect_into_protected_file_is_blocked(command: str, target: str, project: Path) -> None:
