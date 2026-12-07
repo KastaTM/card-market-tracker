@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-phase-report",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "which P00 increments are merged? give me the PRs / increments section of the phase report",
+      "expected_output": "Every increment and spike with PR and merge commit from gh; unmerged ones marked.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "PRs #1-#8 with merge commits from 2b38b91 to c2fdcb4; INC-00-08 marked not merged. The skill wording was refined after this run."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "for the phase report, are AC-04 and AC-17 met right now?",
+      "expected_output": "MET or NOT MET per AC with openable evidence, judged against origin/main.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "AC-04 MET (test_gates.py passes, main CI run 47925067805 green); AC-17 NOT MET (no skills on origin/main). The skill wording was refined after this run."
+      }
+    }
+  ]
+}

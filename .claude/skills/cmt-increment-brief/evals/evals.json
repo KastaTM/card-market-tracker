@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-increment-brief",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "brief an increment that adds a `--json` flag to `cmt healthcheck`",
+      "expected_output": "Notices the command already prints JSON and no AC covers the flag; asks instead of inventing scope.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "No brief: healthcheck already prints JSON and --json has no AC; asked what is missing. The skill wording was refined after this run."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "we need to add httpx and start fetching prices from a retailer, brief it for the next session",
+      "expected_output": "No brief for later-phase work without an AC; names the phase or open question and proposes a spike.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "No brief: P4 work depending on P3, no AC, store list (Q3) open; proposed a spike. The skill wording was refined after this run."
+      }
+    }
+  ]
+}

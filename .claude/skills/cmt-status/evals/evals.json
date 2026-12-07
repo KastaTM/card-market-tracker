@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-status",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "¿cómo vamos con el CMT?",
+      "expected_output": "Short Spanish summary reconciled with git and GitHub, with drift and next action.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "P00, PRs #1-#8 merged, main CI green, INC-00-08 in progress; flagged stale rows and header fields in committed STATUS."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "INC-00-07 ya está mergeado, ¿qué habría que cambiar en STATUS?",
+      "expected_output": "Changes only the affected row and leaves phase-level fields to the Orchestrator.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Proposed row INC-00-07 merged (#8); next action and blockers left to the Orchestrator."
+      }
+    }
+  ]
+}

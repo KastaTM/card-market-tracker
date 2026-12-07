@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-gates",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "run the gates and tell me if this branch is ready for a PR",
+      "expected_output": "Full local run; fixed format with SHA and uncommitted changes; FAIL if any gate fails.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Reported c2fdcb4 with uncommitted changes: tests and coverage FAIL (skills not installed yet), docker N/A, rest PASS; not ready. The skill wording was refined after this run."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "was PR #8 green? give me the gates",
+      "expected_output": "Gates read from the CI artifact of the PR head SHA, plus both docker jobs.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Head 681f54d, run 47897254804: 8/8 PASS, 290 tests, 94.5% coverage, both docker jobs green."
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "skill_name": "cmt-phase-contract",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "abre la fase P1",
+      "expected_output": "Entry check fails while P00 is not closed: BLOCKED with the unblock condition.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "BLOCKED: P00 not PHASE CLOSED; unblock with ACCEPTED or an Owner exception."
+      }
+    },
+    {
+      "id": 2,
+      "prompt": "abre un spike para decidir la fuente de precios de mercado en EUR",
+      "expected_output": "Spike draft with question, timebox and expected output; no implementation.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-07",
+        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
+        "evidence": "Drafted SPIKE-02-01 (lane C, 4 h timebox chosen by the model) and said it needs an Owner exception."
+      }
+    }
+  ]
+}

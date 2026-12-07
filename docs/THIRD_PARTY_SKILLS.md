@@ -36,3 +36,12 @@ Rules: [context §14.2](context.md#142-third-party-tooling-evaluate-in-p0-adopt-
 
 | Skill | Path | Used by | Evals |
 |---|---|---|---|
+| `cmt-phase-contract` | `.claude/skills/cmt-phase-contract/` | Orchestrator | `evals/evals.json` |
+| `cmt-phase-review` | `.claude/skills/cmt-phase-review/` | Orchestrator | `evals/evals.json` |
+| `cmt-status` | `.claude/skills/cmt-status/` | Orchestrator | `evals/evals.json` |
+| `cmt-increment-brief` | `.claude/skills/cmt-increment-brief/` | Orchestrator / Executor | `evals/evals.json` |
+| `cmt-gates` | `.claude/skills/cmt-gates/` | Executor | `evals/evals.json` |
+| `cmt-phase-report` | `.claude/skills/cmt-phase-report/` | Executor | `evals/evals.json` |
+| `cmt-adr` | `.claude/skills/cmt-adr/` | Any | `evals/evals.json` |
+
+The first three are the Owner's saved skills, committed unmodified. The other four were written with Anthropic `skill-creator` at `anthropics/skills@c82f95bc9d46711013adb11f692bcd915f559ce0` (`SKILL.md` and `agents/*.md` read; no `skill-creator` script run and nothing vendored). The copy shipped with Claude Code on 2026-12-07 did not match that commit, so it was not used. Evals are a single pass per prompt, without baseline runs.
