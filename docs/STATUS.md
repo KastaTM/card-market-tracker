@@ -17,6 +17,4 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 
 Open rework: none
 Blockers / waiting on Owner: INC-00-01 review and merge; `lane:` labels.
-Recent decisions:
-- 2026-11-28 — P00 contract approved (bootstrap exception, step 0, dependency list, PSC-01) — docs/phases/P00-foundation/contract.md
-- 2026-12-07 — Owner: legacy history kept inside the repo folder in `_legacy/` (excluded via `.git/info/exclude`), not outside it — INC-00-01 report
+Recent decisions: 2026-11-28 — P00 contract approved (bootstrap exception, step 0, dependency list, PSC-01) — docs/phases/P00-foundation/contract.md · 2026-12-07 — Owner: legacy history kept inside the repo folder in `_legacy/` (excluded via `.git/info/exclude`), not outside it — INC-00-01 report

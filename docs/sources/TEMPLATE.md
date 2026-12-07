@@ -1,6 +1,6 @@
 # <Source name> (`<source-id>`)
 
-Fields per [context §10](../context.md#10-source-policy).
+Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1](../context.md#141-project-skills) (`cmt-source-assessment`), Health status from [§6.6](../context.md#66-observability-from-phase-0).
 
 | Field | Value |
 |---|---|
