@@ -60,7 +60,11 @@ _SHELL_SECRET = re.compile(
     re.IGNORECASE,
 )
 _SHELL_SECRET_OK = re.compile(r"^\s*git\s+check-ignore\b")  # mentions, never reads
-_REDIRECT_TARGET = re.compile(r"(?<![-=<>&\d])\d?>>?\s*(['\"]?)([^\s;&|'\"]+)\1")
+# >, >>, >|, >&; whatever precedes the > (a descriptor, & or <) needs no match of its own.
+# -> and => are read as arrows, not redirects.
+_REDIRECT_TARGET = re.compile(r"(?<![-=>])>>?[|&]?\s*(['\"]?)([^\s;&|<>()'\"`]+)\1")
+# A $(pwd)/, `pwd`/ or $PWD/ prefix, quoted or not, is read as the project root.
+_ROOT_PREFIX = re.compile(r"(['\"]?)(?:\$\([^()>]*\)|`[^`>]*`|\$\{?\w+\}?)\1[/\\]+")
 _SHELL_WRITE_VERB = re.compile(
     r"\bsed\s+(-\w*i|--in-place)|\bperl\s+-\w*i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b"
     r"|\btruncate\b|\bdd\b|\bgit\s+(checkout|restore|rm|mv)\b"
@@ -166,7 +170,7 @@ def _protected_shell_target(token: str, root: Path) -> str | None:
 def shell_reason(command: str, root: Path) -> str | None:
     if _SHELL_SECRET.search(command) and not _SHELL_SECRET_OK.match(command):
         return "this command references a secret file (.env, keys); agents never read secrets"
-    for match in _REDIRECT_TARGET.finditer(command):
+    for match in _REDIRECT_TARGET.finditer(_ROOT_PREFIX.sub("", command)):
         reason = _protected_shell_target(match.group(2), root)
         if reason:
             return f"this command redirects into a protected file: {reason}"
