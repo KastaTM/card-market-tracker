@@ -35,6 +35,7 @@ class ErrorCategory(StrEnum):
 _RUN_ID: ContextVar[str] = ContextVar("cmt_run_id", default="unset")
 _RESERVED = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
 _HANDLER_MARK = "_cmt_json_handler"
+_CATEGORY_VALUES = frozenset(c.value for c in ErrorCategory)
 
 
 def new_run_id() -> str:
@@ -49,7 +50,7 @@ def current_run_id() -> str:
 
 
 def _category(raw: object, levelno: int) -> str | None:
-    if isinstance(raw, str) and raw in ErrorCategory.__members__:
+    if isinstance(raw, str) and raw in _CATEGORY_VALUES:
         return raw
     return ErrorCategory.INTERNAL_ERROR.value if levelno >= logging.ERROR else None
 

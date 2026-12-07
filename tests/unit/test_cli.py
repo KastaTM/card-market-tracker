@@ -78,3 +78,30 @@ def test_secret_never_in_cli_output(
 def test_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main([]) == 2
     assert "healthcheck" in capsys.readouterr().out
+
+
+def test_healthcheck_unwritable_data_dir_in_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(cli.tempfile, "NamedTemporaryFile", refuse)
+    monkeypatch.setenv("CMT_DATA_DIR", str(tmp_path))
+    assert cli.main(["healthcheck"]) == 1
+    check = json.loads(capsys.readouterr().out)["checks"]["data_dir"]
+    assert check == {
+        "ok": False,
+        "path": str(tmp_path),
+        "detail": "not writable: Permission denied",
+    }
+
+
+def test_unreadable_dotenv_is_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".env").write_bytes(b"CMT_LOG_LEVEL=\xff\xfe\n")
+    assert cli.main(["healthcheck"]) == 2
+    (record,) = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert record["error_category"] == "CONFIG_ERROR"
+    assert record["event"] == "config.unreadable"

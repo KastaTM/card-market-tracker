@@ -9,6 +9,8 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
+import pytest
+
 TOKEN = "123456:subprocess-secret-token"
 
 
@@ -43,7 +45,25 @@ def test_healthcheck_ok_subprocess(tmp_path: Path) -> None:
     assert TOKEN not in result.stdout + result.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,  # type: ignore[attr-defined,unused-ignore]
+    reason="needs POSIX permissions and a non-root user (runs in CI)",
+)
 def test_healthcheck_unwritable_data_dir(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    data_dir.chmod(0o555)
+    try:
+        result = _cmt("healthcheck", env={"CMT_DATA_DIR": str(data_dir)}, cwd=tmp_path)
+    finally:
+        data_dir.chmod(0o755)
+    assert result.returncode == 1
+    check = json.loads(result.stdout)["checks"]["data_dir"]
+    assert check["ok"] is False
+    assert check["detail"].startswith("not writable")
+
+
+def test_healthcheck_data_dir_not_a_directory(tmp_path: Path) -> None:
     blocker = tmp_path / "data"
     blocker.write_text("a file where the data directory should be", encoding="utf-8")
     result = _cmt("healthcheck", env={"CMT_DATA_DIR": str(blocker)}, cwd=tmp_path)

@@ -23,4 +23,7 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 ## Logging and metrics
 
 - Logs: one JSON line per record on stderr with `ts` (UTC, ISO-8601), `level`, `logger`, `event`, `run_id` and any extra fields; one `run_id` per CLI invocation. Secrets are `SecretStr` and render as `**********`.
+- Logging rules that keep secrets out of logs:
+  - Never log a pydantic `ValidationError` as-is (`str(exc)`, `log.exception`): it contains the input values. Log the field names, e.g. `exc.errors(include_input=False)`.
+  - The JSON handler sits on the root logger, so third-party loggers reach it. A library that logs URLs or headers containing secrets (for example `httpx`/`httpcore` logging the Telegram bot URL) must be set to `WARNING` or redacted in the increment that introduces it.
 - Metrics: the §6.6 baseline catalog lives in memory in `infrastructure/metrics.py`; no exporter yet (TD-004).

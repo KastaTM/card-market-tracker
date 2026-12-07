@@ -84,6 +84,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             extra={"error_category": ErrorCategory.CONFIG_ERROR, "fields": fields},
         )
         return EXIT_CONFIG
+    except (OSError, UnicodeDecodeError) as exc:  # e.g. unreadable or non-UTF-8 .env
+        configure_logging("INFO")
+        log.error(
+            "config.unreadable",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "error": type(exc).__name__},
+        )
+        return EXIT_CONFIG
     configure_logging(settings.log_level)
     log.debug(
         "config.loaded",
