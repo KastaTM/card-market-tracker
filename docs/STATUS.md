@@ -7,10 +7,10 @@ Next action: Orchestrator reviews the INC-00-01 PR; Owner approves and merges.
 | INC-00-01 — Bootstrap: seed, phase docs, STATUS, docs skeleton, PSC-01 | A (bootstrap exception) | merged | #1 | Seed commit on `main`; gates N/A (bootstrap exception) |
 | INC-00-02 — Python project, gates script, CI | A | merged | #2 | CI green on head |
 | INC-00-03 — Security gates and secrets hygiene | A | merged | #3 | CI green on head |
-| O-1 — Owner: enable branch protection | Owner action | done | — | Applied 2026-12-07 by the Executor via `gh api` with Owner OK |
+| O-1 — Owner: enable branch protection | Owner action | done | — | Applied 2026-12-07 by the Executor via `gh api` with Owner OK; docker checks added after INC-00-05 |
 | INC-00-04 — Config, logging, metric catalog, CLI | A | merged | #4 | CI green on head |
-| INC-00-05 — Docker multi-arch + ARM64 smoke test | A | in review | #5 | Gates PASS locally; image built only in CI |
-| INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | planned | — | |
+| INC-00-05 — Docker multi-arch + ARM64 smoke test | A | merged | #5 | CI green on head (amd64 + native arm64) |
+| INC-00-06 — Threat model, backup runbook, ADR-0001/0002 | A | in review | #6 | ADR-0001/0002 Accepted by Owner 2026-12-07 |
 | SPIKE-00-01 — Third-party tooling evaluation | C | planned | — | |
 | INC-00-07 — Agent tooling: hooks, subagents, REVIEW.md | A | planned | — | |
 | INC-00-08 — Project skills | A | planned | — | |

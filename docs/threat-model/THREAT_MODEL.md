@@ -1,0 +1,124 @@
+# Threat model
+
+Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.md#9-security-baseline) and refines it; the context wins on conflict. Review it whenever an increment changes the attack surface (new source, new secret, new network path, new agent tooling).
+
+**Status values:** `implemented (P0)` links to the file or test that enforces the control; `planned (PN)` names the roadmap phase ([context §12](../context.md#12-roadmap)); `Owner` is a manual control outside the repo.
+
+**Context:** single maintainer, one Raspberry Pi at home, no inbound exposure, public GitHub repository, AI agents (Claude Code) with access to the working copy and the Owner's GitHub CLI.
+
+---
+
+### API keys, Telegram token
+
+**Threats:** secret committed to git or baked into an image; secret printed in logs, CLI output, test output or CI logs; secret read by an agent and leaked through a prompt or tool call.
+
+| Control | Status | Evidence |
+|---|---|---|
+| `.env` ignored by git (also `.env.*`, `*.env`, `.envrc`); only `.env.example` is versioned | implemented (P0) | [`.gitignore`](../../.gitignore), `test_env_files_ignored_except_example` in [`test_security_gate.py`](../../tests/unit/test_security_gate.py) |
+| `.env.example` holds placeholders only | implemented (P0) | [`.env.example`](../../.env.example), `test_env_example_holds_placeholders_only` |
+| Secret scan in CI (detect-secrets against a committed baseline, tracked and untracked files) | implemented (P0) | [`scripts/gates.py`](../../scripts/gates.py) `secrets_check`, [`.secrets.baseline`](../../.secrets.baseline), `test_secret_gate_detects_planted_token` |
+| Secrets typed as `SecretStr`: masked in `repr`, dumps, logs and CLI output | implemented (P0) | [`config.py`](../../src/card_market_tracker/infrastructure/config.py), `test_secrets_never_logged` in [`test_logging.py`](../../tests/unit/test_logging.py), `test_secret_never_in_cli_output` in [`test_cli.py`](../../tests/unit/test_cli.py) |
+| Config errors log field names only, never input values | implemented (P0) | [`cli/__init__.py`](../../src/card_market_tracker/cli/__init__.py), `test_invalid_config_exit_code` |
+| Logging rules: no raw `ValidationError`; silence or redact third-party loggers that print secret URLs (httpx + Telegram) | implemented (P0) as a rule; enforced in P6 | [`ARCHITECTURE.md`](../ARCHITECTURE.md#logging-and-metrics) |
+| `.env` never enters the Docker build context or image | implemented (P0) | [`.dockerignore`](../../.dockerignore), `test_dockerignore_excludes_secrets_and_git` in [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) |
+| Compose policy tests never resolve `.env` values into output | implemented (P0) | [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) (`--no-env-resolution --no-interpolate`) |
+| Agent hooks block reading or editing `.env*` | planned (P0, INC-00-07) | — |
+
+| Owner account: 2FA on GitHub; a secret that reaches git history is **revoked and rotated** at the provider (rewriting history is not a fix: the repo is public) | Owner | — |
+
+**Residual risk (medium):** on the Pi the token sits in plain text in `.env`, so anyone with shell access to the Pi has it. A leaked token must be revoked through BotFather; that procedure is not written yet (add it with P6). Until INC-00-07, keeping agents out of `.env` depends on instructions (`AGENTS.md`, `CLAUDE.md`), not on a technical block.
+
+### Database / history
+
+**Threats:** corruption (power loss, SD-card wear, concurrent writers); loss (disk failure, accidental deletion, bad migration); data poisoning (absurd or malicious prices entering history and producing false signals); wrong timestamps (the Pi has no hardware clock, so after a power cut time is wrong until NTP syncs).
+
+| Control | Status | Evidence |
+|---|---|---|
+| SQLite in WAL mode, single writer, `synchronous=FULL` | planned (P3) | [ADR-0002](../adr/0002-sqlite-wal-for-mvp.md) |
+| Database on a USB SSD, not the SD card | planned (P3) | [context §8](../context.md#8-production-target-raspberry-pi), [backup runbook](../runbooks/backup-restore.md) |
+| Scheduled online backups with rotation; restore tested by drill | planned (P3); runbook draft in P0 | [`backup-restore.md`](../runbooks/backup-restore.md) |
+| Verified backup before every migration | planned (P1, enforced from P3) | [backup runbook](../runbooks/backup-restore.md#before-a-migration) |
+| Collectors refuse to write observations until the system clock is NTP-synchronised; all timestamps UTC | planned (P2) | [`AGENTS.md`](../../AGENTS.md) (time is UTC) |
+| Reversible migrations (Alembic) | planned (P1) | [context §7](../context.md#7-technology-stack) |
+| Validation at the boundary through versioned data contracts | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
+| Anomaly flag `ANOMALOUS_INPUT`: stored, never produces signals | planned (P3) | [context §6.3](../context.md#63-data-quality-and-price-confidence) |
+| Container restart policy after a crash or reboot | implemented (P0) for the placeholder service; Docker enabled at boot is Owner (P3) | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`), `test_restart_policy` |
+
+**Residual risk (high until P3):** P0 stores no data, so nothing can be lost yet. From P1 to P3, any data collected has no backup until the backup job runs on the Pi. Backups on the same SSD do not survive SSD failure: the runbook requires an off-device copy.
+
+### Raspberry Pi / endpoints
+
+**Threats:** unauthorized network access to the Pi or a container; container escape or privilege escalation; resource exhaustion taking the Pi down, including container logs filling the disk (Docker's json-file logs grow without bound, usually on the SD card).
+
+| Control | Status | Evidence |
+|---|---|---|
+| No published ports; nothing listens | implemented (P0) | [`docker-compose.yml`](../../docker-compose.yml), `test_no_published_ports` |
+| Non-root container (uid 10001), root-owned code, read-only filesystem, `cap_drop: ALL`, `no-new-privileges` | implemented (P0) | [`Dockerfile`](../../Dockerfile), `test_runs_as_non_root_and_hardened`, CI smoke test `id -u` ≠ 0 in [`ci.yml`](../../.github/workflows/ci.yml) |
+| Memory and CPU limits | implemented (P0) | `test_resource_limits` in [`test_compose_policy.py`](../../tests/unit/test_compose_policy.py) |
+| Base images pinned by digest | implemented (P0) | `test_base_images_pinned_by_digest` |
+| Remote access only through a VPN (WireGuard or Tailscale); no router port forwarding | Owner (P3 deployment) | [context §8](../context.md#8-production-target-raspberry-pi) |
+| Container log rotation (`logging` max size and files) | planned (P3) | [`TECHNICAL_DEBT.md`](../TECHNICAL_DEBT.md) TD-006 |
+| Host OS hardening (updates, SSH keys only, no password login) | Owner (P3 deployment) | — |
+| Future `/health` endpoints bind to localhost or LAN only | planned (when a service exists) | [context §8](../context.md#8-production-target-raspberry-pi) |
+
+**Residual risk (low in P0):** the host itself (OS updates, SSH configuration, other services on the Pi) is outside the repo and depends on the Owner. A runbook for Pi hardening should arrive with P3 (`cmt-pi-ops`).
+
+### External responses
+
+**Threats:** malicious or malformed payloads (oversized bodies, deep JSON, hostile HTML); silent semantic changes (currency, stock, selectors) that corrupt data without errors; resource exhaustion through slow or huge responses; requests steered into the home LAN (redirects to private IPs); man-in-the-middle if TLS checks are weakened; the home IP being banned by a source.
+
+| Control | Status | Evidence |
+|---|---|---|
+| External data is untrusted and validated at the boundary; a parser that finds zero items is a failure | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md) (Code conventions), `EMPTY_RESULT` / `INVALID_PAYLOAD` / `SCHEMA_CHANGED` in [`ARCHITECTURE.md`](../ARCHITECTURE.md#error-categories) |
+| Schema validation with Pydantic data contracts plus contract tests and fixtures | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
+| Size and time limits on every request; no `eval`; no unsafe HTML parsing paths | planned (P2) | [context §9](../context.md#9-security-baseline) |
+| TLS verification always on; redirects limited and never followed to private, loopback or link-local addresses | planned (P2) | [context §9](../context.md#9-security-baseline) |
+| Polite polling (intervals, jitter, backoff, honest User-Agent); a blocking source becomes `DISABLED`, never worked around | planned (P2) | [context §10](../context.md#10-source-policy) |
+| Source registry with ToS and robots.txt review before any adapter | planned (P1–P2) | [`sources/`](../sources/README.md) |
+
+**Residual risk (none in P0, high from P2):** no external input exists in P0. Each adapter increment must state its limits and failure behaviour ([context §6.7](../context.md#67-failure-first-checklist)).
+
+### Dependencies
+
+**Threats:** a compromised or vulnerable package (typosquatting, malicious release); a mutable build input changing underneath us (unpinned image, action or tool).
+
+| Control | Status | Evidence |
+|---|---|---|
+| Lockfile committed; CI and Docker install with `--locked` | implemented (P0) | [`uv.lock`](../../uv.lock), [`ci.yml`](../../.github/workflows/ci.yml), [`Dockerfile`](../../Dockerfile), [ADR-0001](../adr/0001-packaging-with-uv.md) |
+| Dependency audit in CI: any known vulnerability fails unless ignored with a reason and expiry | implemented (P0) | `audit_check` in [`scripts/gates.py`](../../scripts/gates.py), [`audit-ignore.toml`](../../audit-ignore.toml), `test_audit_gate_reports_fail_on_high` |
+| GitHub Actions pinned to full commit SHA; base images pinned by digest | implemented (P0) | [`ci.yml`](../../.github/workflows/ci.yml), `test_base_images_pinned_by_digest` |
+| Minimal dependencies; each new one is a Lane A change | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md) (Lanes) |
+
+**Residual risk (medium):** the build backend `uv_build` is fetched from PyPI by version range and is not hash-pinned. pip-audit only finds already-known vulnerabilities and needs network access. Updating the pins (digests, SHAs, lock) is manual, with no automated update PRs yet.
+
+### Telegram bot
+
+**Threats:** someone else uses the bot to read data or trigger actions (spoofing, abuse); the bot sends alerts to the wrong chat; scraped text (product names, links) injected into message formatting to produce misleading alerts.
+
+| Control | Status | Evidence |
+|---|---|---|
+| Allowlisted chat ID (`CMT_TELEGRAM_CHAT_ID`) | setting implemented (P0); enforcement planned (P6) | [`config.py`](../../src/card_market_tracker/infrastructure/config.py) |
+| Untrusted text escaped for the chosen `parse_mode` (or plain text); only links to registered source domains | planned (P6) | [`sources/`](../sources/README.md) |
+| Outbound-only by default (no webhook, no inbound commands) | planned (P6) | [context §6.5](../context.md#65-alerting-rules) |
+| Token-handling controls (see "API keys, Telegram token") | implemented (P0) | above |
+
+**Residual risk (none in P0):** no bot code exists yet. P6 must add tests that a message from a non-allowlisted chat is ignored.
+
+### Agent tooling (skills, plugins, MCP, hooks, CI agents)
+
+**Threats:**
+- Prompt injection from fetched content (web pages, issues, payloads) that makes an agent leak secrets or change code.
+- A malicious third-party skill, plugin or MCP server.
+- Secret exfiltration through agent tool calls.
+- Over-privileged credentials used by agents.
+
+| Control | Status | Evidence |
+|---|---|---|
+| Any new skill, plugin, MCP server or hook is a Lane A change, pinned or vendored and fully reviewed | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md), [`THIRD_PARTY_SKILLS.md`](../THIRD_PARTY_SKILLS.md) |
+| Third-party tooling evaluated before any adoption | planned (P0, SPIKE-00-01) | [`THIRD_PARTY_SKILLS.md`](../THIRD_PARTY_SKILLS.md) |
+| Hooks block `.env` access and edits to protected files | planned (P0, INC-00-07) | — |
+| CI token least privilege: `permissions: contents: read`, `persist-credentials: false`, no CI agents | implemented (P0) | [`ci.yml`](../../.github/workflows/ci.yml) |
+| `main` protected: PR required, checks `gates` + `docker (linux/amd64)` + `docker (linux/arm64)`, applies to admins, no force-push or deletion | implemented (P0) | `gh api repos/KastaTM/card-market-tracker/branches/main/protection` on 2026-12-07: `required_checks: gates, docker (linux/amd64), docker (linux/arm64)`, `strict: true`, `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false` |
+| Fresh-context review of every increment | implemented (P0) as process | Increment Reports |
+
+**Residual risk (medium):** the local Executor runs with the Owner's GitHub CLI credentials, which have admin rights. With the Owner's OK in chat, it changed branch protection in P0. Branch protection with `enforce_admins` limits what a compromised session can push, but the same credentials could also change the protection. Mitigation to consider (Owner): a fine-grained token without the Administration permission for agent sessions.
