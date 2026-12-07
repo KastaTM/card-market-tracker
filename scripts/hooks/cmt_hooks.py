@@ -60,7 +60,8 @@ _SHELL_SECRET = re.compile(
     re.IGNORECASE,
 )
 _SHELL_SECRET_OK = re.compile(r"^\s*git\s+check-ignore\b")  # mentions, never reads
-_REDIRECT_TARGET = re.compile(r"(?<![-=<>&\d])\d?>>?\s*(['\"]?)([^\s;&|'\"]+)\1")
+# >, >>, n>, >|, >&, &>, &>>. A leading & needs no match of its own: the > after it does.
+_REDIRECT_TARGET = re.compile(r"(?<![-=<>\d])\d?>>?[|&]?\s*(['\"]?)([^\s;&|'\"]+)\1")
 _SHELL_WRITE_VERB = re.compile(
     r"\bsed\s+(-\w*i|--in-place)|\bperl\s+-\w*i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b"
     r"|\btruncate\b|\bdd\b|\bgit\s+(checkout|restore|rm|mv)\b"

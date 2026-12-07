@@ -524,3 +524,47 @@ def test_post_edit_skips_files_outside_project(
     payload = {"tool_name": "Write", "tool_input": {"file_path": str(outside)}}
     assert cmt_hooks.post_edit(payload, project) == 0
     assert calls == []
+
+
+# --- Shell: every redirect operator, every protected path ----------------------------
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "docs/context.md",
+        "docs/adr/0001-accepted.md",
+        "docs/phases/P00-foundation/decision.md",
+        "keys/api.key",
+    ],
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > {}",
+        "echo x >> {}",
+        "make &> {}",
+        "make &>> {}",
+        "make >& {}",
+        "echo x >| {}",
+        'echo x 2>| "{}"',
+        "true &&>{}",
+    ],
+)
+def test_redirect_into_protected_file_is_blocked(command: str, target: str, project: Path) -> None:
+    assert _pre(project, "Bash", command=command.format(target)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "make &> build.log && cat docs/context.md",
+        "make >| build.log; head docs/context.md",
+        "cat docs/context.md >&2",
+        "cat docs/context.md 1>&2 2>&-",
+        "make &> docs/adr/0002-proposed.md",
+        "echo x >| docs/adr/0002-proposed.md",
+    ],
+)
+def test_redirect_elsewhere_is_allowed(command: str, project: Path) -> None:
+    assert _pre(project, "Bash", command=command) is None
