@@ -30,6 +30,8 @@ Evidence: TCGdex `/status`, `/v2/{en,es,ja}/sets`, `/v2/es/cards/sv03.5-001`, `/
 
 ## Known gaps
 
+0. **TCGdex's ALLOWED verdict is a judgement call.** Its `robots.txt` says `Disallow: /`, with a comment that it targets crawlers and that programs may use the API. The verdict reads that comment as permission. The Owner should confirm this reading when choosing OD-03.
+
 1. **ES sealed has no verified source at all.** This confirms context Q2: a curated sealed catalog is needed at least for ES.
 2. **No source has a product-type field for sealed.** Types must be derived from names (TCGCSV) or curated by hand to fit the §5.3 list.
 3. **Set IDs differ between sources** (Delta Reign: TCGdex `me06`, pokemontcg.io `me6`, TCGCSV group 24831). JP sets are different products with their own IDs (TCGdex `SV2a` vs international `sv03.5`). Matching needs the external-ID mapping table (§5.2); set codes cannot be shared keys.
@@ -47,7 +49,7 @@ Evidence: TCGdex `/status`, `/v2/{en,es,ja}/sets`, `/v2/es/cards/sv03.5-001`, `/
 | A. ES only | Smallest catalog; focus on the Spanish market | EN is what most ES retailers also sell; EN singles are the most complete data (99 %); likely many Candidate products from EN listings |
 | B. ES + EN | Covers what Spanish shops actually stock; both well covered for singles by TCGdex (89 % / 99 %); same set structure, so matching is simpler | Twice the products; ES sealed still curated by hand |
 | C. ES + EN + JP | Full picture, JP is a growing EU market | JP is 69 % complete in TCGdex, has its own sets and IDs (separate identity tree), and JP sealed has no verified source; most extra effort for P01 |
-| D. ES + EN now, JP later (deferred to a later phase) | Gets B's value now; the identity scheme (language in the natural key) already allows JP later | JP alerts unavailable until then |
+| D. ES + EN now, JP later (deferred to a later phase) | Gets B's value now; language is already in the natural key | Adding JP later still needs its own sets and a JP-to-international set mapping (gap 3), not just a language value; JP alerts unavailable until then |
 
 ### OD-02 — Sealed route (Q2)
 
