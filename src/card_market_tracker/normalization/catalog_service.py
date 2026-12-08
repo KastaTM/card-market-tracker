@@ -1,0 +1,280 @@
+"""Applies matching outcomes to the catalog (ADR-0004, with the Owner's INC-01-05 clarifications).
+
+The caller owns the transaction: open one with `UnitOfWork.transaction()` and
+call `apply_set` / `apply_product` for every record of an import inside it, so a
+failure rolls the whole batch back.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from typing import Any
+
+from card_market_tracker.catalog.entities import (
+    CandidateProduct,
+    CardSet,
+    ExternalIdMapping,
+    Product,
+    SealedProduct,
+    Single,
+)
+from card_market_tracker.catalog.enums import CandidateStatus, EntityType, ProductLifecycle
+from card_market_tracker.catalog.money import Money
+from card_market_tracker.catalog.repositories import CatalogRepositories
+from card_market_tracker.normalization.matching import (
+    Authorities,
+    CreateCanonical,
+    LinkExisting,
+    MatchOutcome,
+    ProductMatchInput,
+    SetKey,
+    SetMatchInput,
+    SingleKey,
+    SingleMatchInput,
+    ToCandidate,
+    match_product,
+    match_set,
+)
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stored_id(value: int | None) -> int:
+    if value is None:
+        raise ValueError("a stored entity always has an id")
+    return value
+
+
+@dataclass(frozen=True, kw_only=True)
+class SetAttributes:
+    name: str
+    release_date: date | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SingleAttributes:
+    name: str
+    rarity: str | None = None
+    release_date: date | None = None
+    lifecycle: ProductLifecycle = ProductLifecycle.UNKNOWN
+
+
+@dataclass(frozen=True, kw_only=True)
+class SealedAttributes:
+    name: str
+    exclusivity: str | None = None
+    msrp: Money | None = None
+    release_date: date | None = None
+    lifecycle: ProductLifecycle = ProductLifecycle.UNKNOWN
+
+
+class Applied(StrEnum):
+    """What applying an outcome did, for the import's per-run counts."""
+
+    LINKED = "LINKED"  # linked to an existing entity (a mapping may have been added)
+    CREATED = "CREATED"  # a canonical entity and its mapping were created
+    CANDIDATE = "CANDIDATE"  # an OPEN candidate was inserted or refreshed
+    REJECTED = "REJECTED"  # a REJECTED candidate stands; only its last_seen_at changed
+
+
+@dataclass(frozen=True)
+class ApplyResult:
+    outcome: MatchOutcome
+    applied: Applied
+    canonical_id: int | None = None  # the set or product the record is linked to
+    candidate_id: int | None = None  # the candidate row written or refreshed
+
+
+class CatalogService:
+    def __init__(
+        self, authorities: Authorities, *, clock: Callable[[], datetime] = utc_now
+    ) -> None:
+        self._authorities = authorities
+        self._clock = clock
+
+    def apply_set(
+        self, repos: CatalogRepositories, record: SetMatchInput, attributes: SetAttributes
+    ) -> ApplyResult:
+        """Match and apply a set record. Raises `InvalidSetRecord` (the caller rolls back)."""
+        outcome = match_set(record, repos=repos, authorities=self._authorities)
+        now = self._clock()
+        if isinstance(outcome, LinkExisting):
+            self._add_mapping(repos, record, outcome, outcome.canonical_id, now)
+            return ApplyResult(outcome, Applied.LINKED, outcome.canonical_id)
+        key = outcome.key
+        if not isinstance(key, SetKey) or key.game.id is None:
+            raise TypeError("a set outcome carries a set key with a stored game")
+        card_set = repos.sets.add(
+            CardSet(
+                game_id=key.game.id,
+                print_line=key.print_line,
+                code=key.code,
+                name=attributes.name,
+                release_date=attributes.release_date,
+                first_seen_at=now,
+                first_seen_source=record.source,
+            )
+        )
+        set_id = _stored_id(card_set.id)
+        self._add_mapping(repos, record, outcome, set_id, now)
+        return ApplyResult(outcome, Applied.CREATED, set_id)
+
+    def apply_product(
+        self,
+        repos: CatalogRepositories,
+        record: ProductMatchInput,
+        attributes: SingleAttributes | SealedAttributes,
+        ingestion_record: Mapping[str, Any],
+    ) -> ApplyResult:
+        """Match and apply a single or sealed record.
+
+        - Link: add the mapping if the outcome carries a method.
+        - Create: add the product (first seen now, from this source) and its mapping.
+        - Either way, an `OPEN` candidate of this `(source, external_id)` becomes
+          `LINKED` to the product (clarification 1).
+        - Candidate: if the latest candidate is `REJECTED` with the same
+          `normalized_key`, only its `last_seen_at` is refreshed; otherwise the `OPEN`
+          candidate is updated (`record`, `reason`, `normalized_key`, `last_seen_at`,
+          clarification 2) or a new one is inserted.
+
+        `attributes` must match the record's kind; `ingestion_record` is stored as the
+        candidate's JSON `record`.
+        """
+        single = isinstance(record, SingleMatchInput)
+        if single != isinstance(attributes, SingleAttributes):
+            raise TypeError("attributes do not match the record's kind")
+        outcome = match_product(record, repos=repos, authorities=self._authorities)
+        now = self._clock()
+        if isinstance(outcome, ToCandidate):
+            return self._queue(repos, record, outcome, ingestion_record, now)
+        if isinstance(outcome, LinkExisting):
+            product_id = outcome.canonical_id
+            applied = Applied.LINKED
+        else:
+            product = repos.products.add(self._new_product(record, outcome, attributes, now))
+            product_id = _stored_id(product.id)
+            applied = Applied.CREATED
+        self._add_mapping(repos, record, outcome, product_id, now)
+        candidate = repos.candidates.find_open(record.source, record.external_id)
+        if candidate is not None:  # clarification 1
+            repos.candidates.update(
+                replace(
+                    candidate,
+                    status=CandidateStatus.LINKED,
+                    linked_product_id=product_id,
+                    last_seen_at=now,
+                )
+            )
+        return ApplyResult(
+            outcome, applied, product_id, None if candidate is None else candidate.id
+        )
+
+    @staticmethod
+    def _add_mapping(
+        repos: CatalogRepositories,
+        record: SetMatchInput | ProductMatchInput,
+        outcome: LinkExisting | CreateCanonical,
+        canonical_id: int,
+        now: datetime,
+    ) -> None:
+        if outcome.method is None or outcome.confidence is None:
+            return  # linked through the mapping that already exists
+        entity_type = EntityType.SET if isinstance(record, SetMatchInput) else EntityType.PRODUCT
+        repos.mappings.add(
+            ExternalIdMapping(
+                source=record.source,
+                external_id=record.external_id,
+                entity_type=entity_type,
+                canonical_id=canonical_id,
+                match_method=outcome.method,
+                match_confidence=outcome.confidence,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    @staticmethod
+    def _new_product(
+        record: ProductMatchInput,
+        outcome: CreateCanonical,
+        attributes: SingleAttributes | SealedAttributes,
+        now: datetime,
+    ) -> Product:
+        key = outcome.key
+        if isinstance(key, SetKey) or key.card_set.id is None:
+            raise TypeError("a product outcome carries a product key with a stored set")
+        common: dict[str, Any] = {
+            "set_id": key.card_set.id,
+            "language": key.language,
+            "name": attributes.name,
+            "release_date": attributes.release_date,
+            "lifecycle": attributes.lifecycle,
+            "first_seen_at": now,
+            "first_seen_source": record.source,
+        }
+        if isinstance(key, SingleKey):
+            if not isinstance(attributes, SingleAttributes):
+                raise TypeError("attributes do not match the record's kind")
+            return Single(
+                **common,
+                printed_number=key.printed_number,
+                variant=key.variant,
+                rarity=attributes.rarity,
+            )
+        if not isinstance(attributes, SealedAttributes):
+            raise TypeError("attributes do not match the record's kind")
+        return SealedProduct(
+            **common,
+            product_type=key.product_type,
+            region=key.region,
+            edition=key.edition,
+            exclusivity=attributes.exclusivity,
+            msrp=attributes.msrp,
+        )
+
+    @staticmethod
+    def _queue(
+        repos: CatalogRepositories,
+        record: ProductMatchInput,
+        outcome: ToCandidate,
+        ingestion_record: Mapping[str, Any],
+        now: datetime,
+    ) -> ApplyResult:
+        source, external_id = record.source, record.external_id
+        latest = repos.candidates.find_latest(source, external_id)
+        if (
+            latest is not None
+            and latest.status is CandidateStatus.REJECTED
+            and latest.normalized_key == outcome.normalized_key
+        ):  # a person's decision stands
+            repos.candidates.update(replace(latest, last_seen_at=now))
+            return ApplyResult(outcome, Applied.REJECTED, candidate_id=latest.id)
+        candidate = repos.candidates.find_open(source, external_id)
+        if candidate is not None:  # clarification 2
+            repos.candidates.update(
+                replace(
+                    candidate,
+                    record=ingestion_record,
+                    reason=outcome.reason,
+                    normalized_key=outcome.normalized_key,
+                    last_seen_at=now,
+                )
+            )
+            return ApplyResult(outcome, Applied.CANDIDATE, candidate_id=candidate.id)
+        added = repos.candidates.add(
+            CandidateProduct(
+                source=source,
+                external_id=external_id,
+                record=ingestion_record,
+                reason=outcome.reason,
+                normalized_key=outcome.normalized_key,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+        return ApplyResult(outcome, Applied.CANDIDATE, candidate_id=added.id)

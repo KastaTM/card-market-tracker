@@ -9,7 +9,7 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | INC-01-02 — Persistence foundation (SQLAlchemy, Alembic) | A | merged | #15 | CI green on head `2fb43b2` |
 | INC-01-03 — Catalog domain model and schema | A | merged | #20 | CI green on head `5823e0d` |
 | INC-01-04 — External-ID mapping and review queue schema | A | merged | #22 | CI green on head `737c31d`; open questions on ADR-0004 in PR #22 |
-| INC-01-05 — Matching engine | A | planned | — | Needs OD-05 |
+| INC-01-05 — Matching engine | A | in review | #25 | Tests by `qa`; OD-05 accepted |
 | INC-01-06 — Catalog data contract v1 | A | planned | — | |
 | INC-01-07 — First catalog source and `cmt catalog import` | A | planned | — | Source: TCGdex (OD-03) |
 | INC-01-08 — Sealed catalog | A | planned | — | Route: curated file (OD-02) |

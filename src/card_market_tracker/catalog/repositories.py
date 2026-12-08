@@ -11,6 +11,8 @@ transaction and must be left to roll it back.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import Protocol
 
 from card_market_tracker.catalog.entities import (
@@ -85,4 +87,21 @@ class CandidateProductRepository(Protocol):
 
     def update(self, candidate: CandidateProduct) -> None:
         """Store a new state; `source`, `external_id` and `first_seen_at` never change."""
+        ...
+
+
+@dataclass(frozen=True)
+class CatalogRepositories:
+    """Every catalog repository, bound to one transaction."""
+
+    games: GameRepository
+    sets: CardSetRepository
+    products: ProductRepository
+    mappings: ExternalIdMappingRepository
+    candidates: CandidateProductRepository
+
+
+class UnitOfWork(Protocol):
+    def transaction(self) -> AbstractContextManager[CatalogRepositories]:
+        """Repositories in one transaction: commit when the block ends, roll back on error."""
         ...
