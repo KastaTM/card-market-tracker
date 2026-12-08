@@ -7,7 +7,7 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | SPIKE-01-01 — Catalog source assessment | C | merged | #16 | OD-01…OD-03 decided 2026-12-08 |
 | INC-01-01 — ADR-0003 identity + ADR-0004 matching | A | merged | #18 | ADR-0003, ADR-0004 Accepted (OD-04, OD-05 2026-12-08); CI green on head `435da95` |
 | INC-01-02 — Persistence foundation (SQLAlchemy, Alembic) | A | merged | #15 | CI green on head `2fb43b2` |
-| INC-01-03 — Catalog domain model and schema | A | in review | #20 | |
+| INC-01-03 — Catalog domain model and schema | A | merged | #20 | CI green on head `5823e0d` |
 | INC-01-04 — External-ID mapping and review queue schema | A | planned | — | |
 | INC-01-05 — Matching engine | A | planned | — | Needs OD-05 |
 | INC-01-06 — Catalog data contract v1 | A | planned | — | |
