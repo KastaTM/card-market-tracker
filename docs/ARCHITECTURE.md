@@ -27,3 +27,27 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
   - Never log a pydantic `ValidationError` as-is (`str(exc)`, `log.exception`): it contains the input values. Log the field names, e.g. `exc.errors(include_input=False)`.
   - The JSON handler sits on the root logger, so third-party loggers reach it. A library that logs URLs or headers containing secrets (for example `httpx`/`httpcore` logging the Telegram bot URL) must be set to `WARNING` or redacted in the increment that introduces it.
 - Metrics: the §6.6 baseline catalog lives in memory in `infrastructure/metrics.py`; no exporter yet (TD-004).
+- Source clients: `httpx`/`httpcore` loggers are set to `WARNING` by `configure_logging`, so request URLs and headers never reach the logs.
+
+## Catalog (P01)
+
+- **Domain** (`catalog/`): entities, closed enums, natural-key normalization, repository protocols, `CatalogRepositories` and the `UnitOfWork` protocol. Identity per [ADR-0003](adr/0003-canonical-identity.md). It imports nothing outside the domain, not even `normalization` (`test_catalog_does_not_import_normalization`).
+- **Matching** (`normalization/`): `matching.py` is the pure, read-only ADR-0004 engine over source-neutral inputs; `catalog_service.py` applies its outcomes in the caller's transaction ([ADR-0004](adr/0004-matching-strategy.md)).
+- **Sources** (`infrastructure/sources/<source>/`): the data contract's Pydantic models, the mapper to match inputs and the importer. `infrastructure/sources/authorities.py` holds the catalog authorities each `docs/sources/` file declares. TCGdex: [`catalog-tcgdex-v1.md`](data-contracts/catalog-tcgdex-v1.md).
+- **Outbound HTTP** (`infrastructure/http.py`): one `SourceClient` per source with HTTPS only, TLS verification, timeout, maximum body size, honest User-Agent, minimum interval between requests, and redirects checked against private, loopback and link-local addresses.
+- **Import flow:** for each set, fetch and validate every payload (set detail and each card, `en` then `es`), then apply the whole set in one `BEGIN IMMEDIATE` transaction. A contract or network failure stops the run and writes nothing for that set. Counts per set and per run are logged with the `run_id`; `provider_requests_total`, `provider_errors_total`, `products_processed_total`, `new_products_detected_total` and `adapter_duration_seconds` are updated.
+
+## Persistence
+
+- SQLite per [ADR-0002](adr/0002-sqlite-wal-for-mvp.md): `infrastructure/db/engine.py` applies the PRAGMAs on every connection; writers that read first use `BEGIN IMMEDIATE` (`execution_options(**IMMEDIATE)`).
+- Schema changes only through Alembic (`infrastructure/db/migrations/`). Models in `infrastructure/db/models.py`, repositories in `repositories.py`, `SqlUnitOfWork` in `unit_of_work.py`.
+
+## CLI
+
+| Command | Does | Exit codes |
+|---|---|---|
+| `cmt --version` | prints the version | 0 |
+| `cmt healthcheck` | JSON health status | 0 healthy, 1 unhealthy, 2 config |
+| `cmt db upgrade` | backs up an existing database, checks it, migrates to head | 0, 1 `STORAGE_ERROR` |
+| `cmt db current` | prints the current revision | 0, 1 |
+| `cmt catalog import --source tcgdex [--set <id>]` | imports sets and singles (`en`, `es`); needs a database at head | 0, 1 with the failure's `error_category` |

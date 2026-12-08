@@ -24,8 +24,11 @@ from pydantic import (
 )
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-# IDs go into composed external IDs (`card:<id>:<lang>:<flag>`): no `:` or whitespace.
-TcgdexId = Annotated[str, StringConstraints(pattern=r"^[^:\s]+$")]
+# IDs go into composed external IDs (`card:<id>:<lang>:<flag>`) and URL paths: letters,
+# digits, `.`, `_`, `-` only, and never only dots (`.` or `..` would change the path).
+TcgdexId = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+]
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -129,7 +132,16 @@ def _validate[T](adapter: TypeAdapter[T], payload: str | bytes) -> T:
     try:
         return adapter.validate_json(payload)
     except ValidationError as error:
-        raise InvalidPayload(str(error)) from None
+        # Field paths and error types only: `str(error)` would carry the untrusted
+        # input values into the logs (ARCHITECTURE logging rule).
+        problems = [
+            f"{'.'.join(map(str, e['loc'])) or '<root>'}: {e['type']}"
+            for e in error.errors(include_input=False, include_url=False)
+        ]
+        shown = "; ".join(problems[:10]) + (
+            f"; +{len(problems) - 10} more" if len(problems) > 10 else ""
+        )
+        raise InvalidPayload(f"{error.error_count()} contract violation(s): {shown}") from None
 
 
 def parse_set_list(payload: str | bytes) -> tuple[SetSummary, ...]:

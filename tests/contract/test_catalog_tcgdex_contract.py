@@ -150,3 +150,21 @@ def test_bad_release_date_is_invalid_payload(release: str) -> None:
     payload = fixture("set-me06-en.json").decode().replace('"2026-11-06"', release, 1)
     with pytest.raises(InvalidPayload):
         parse_set(payload)
+
+
+@pytest.mark.parametrize("bad_id", ["..", ".", "me06/x", "me06%2F", "é01"])
+def test_id_that_could_change_a_url_path_is_invalid_payload(bad_id: str) -> None:
+    payload = fixture("card-me06-001-en.json").decode().replace('"me06-001"', f'"{bad_id}"', 1)
+    with pytest.raises(InvalidPayload):
+        parse_card(payload)
+
+
+def test_violation_message_carries_no_input_values() -> None:
+    payload = (
+        b'[{"id": "x", "name": "X", "cardCount": {"total": "SENSITIVE-VALUE", "official": 1}}]'
+    )
+    with pytest.raises(InvalidPayload) as error:
+        parse_set_list(payload)
+    message = str(error.value)
+    assert "SENSITIVE-VALUE" not in message
+    assert "0.cardCount.total: int_type" in message

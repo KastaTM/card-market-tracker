@@ -40,7 +40,7 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Verified backup before every migration | implemented (P1) **only through `cmt db upgrade`**: it backs up and checks `integrity_check` before migrating, and aborts on failure. Running Alembic directly or a downgrade takes no backup (developer use only, per the runbook) | [`migrate.py`](../../src/card_market_tracker/infrastructure/db/migrate.py), `test_upgrade_backs_up_existing_db`, `test_upgrade_aborts_when_backup_fails` |
 | Collectors refuse to write observations until the system clock is NTP-synchronised; all timestamps UTC | planned (P2) | [`AGENTS.md`](../../AGENTS.md) (time is UTC) |
 | Reversible migrations (Alembic) | implemented (P1): every migration has a downgrade, checked by a round trip | [`migrations/`](../../src/card_market_tracker/infrastructure/db/migrations/env.py), `test_migrations_roundtrip`, `test_models_match_migrations` |
-| Validation at the boundary through versioned data contracts | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
+| Validation at the boundary through versioned data contracts | implemented (P1) for the TCGdex catalog: strict Pydantic models, failures roll the set back; market and retail contracts arrive with P2–P4 | [`catalog-tcgdex-v1.md`](../data-contracts/catalog-tcgdex-v1.md), [`contract.py`](../../src/card_market_tracker/infrastructure/sources/tcgdex/contract.py), `test_invalid_payload_rolls_back` |
 | Anomaly flag `ANOMALOUS_INPUT`: stored, never produces signals | planned (P3) | [context §6.3](../context.md#63-data-quality-and-price-confidence) |
 | Container restart policy after a crash or reboot | implemented (P0) for the placeholder service; Docker enabled at boot is Owner (P3) | [`docker-compose.yml`](../../docker-compose.yml) (`restart: unless-stopped`, `init: true`), `test_restart_policy` |
 
@@ -70,13 +70,13 @@ Baseline for P00 (AC-13). It covers every asset row of [context §9](../context.
 | Control | Status | Evidence |
 |---|---|---|
 | External data is untrusted and validated at the boundary; a parser that finds zero items is a failure | implemented (P0) as a rule | [`AGENTS.md`](../../AGENTS.md) (Code conventions), `EMPTY_RESULT` / `INVALID_PAYLOAD` / `SCHEMA_CHANGED` in [`ARCHITECTURE.md`](../ARCHITECTURE.md#error-categories) |
-| Schema validation with Pydantic data contracts plus contract tests and fixtures | planned (P1–P2) | [`data-contracts/`](../data-contracts/README.md) |
-| Size and time limits on every request; no `eval`; no unsafe HTML parsing paths | planned (P2) | [context §9](../context.md#9-security-baseline) |
-| TLS verification always on; redirects limited and never followed to private, loopback or link-local addresses | planned (P2) | [context §9](../context.md#9-security-baseline) |
-| Polite polling (intervals, jitter, backoff, honest User-Agent); a blocking source becomes `DISABLED`, never worked around | planned (P2) | [context §10](../context.md#10-source-policy) |
-| Source registry with ToS and robots.txt review before any adapter | planned (P1–P2) | [`sources/`](../sources/README.md) |
+| Schema validation with Pydantic data contracts plus contract tests and fixtures | implemented (P1) for the TCGdex catalog | [`catalog-tcgdex-v1.md`](../data-contracts/catalog-tcgdex-v1.md), [`test_catalog_tcgdex_contract.py`](../../tests/contract/test_catalog_tcgdex_contract.py) |
+| Size and time limits on every request; no `eval`; no unsafe HTML parsing paths | implemented (P1) in the shared source client (timeout, maximum body size counted on uncompressed bytes because the client asks for `Accept-Encoding: identity`, JSON only) | [`http.py`](../../src/card_market_tracker/infrastructure/http.py), `test_client_enforces_timeout_and_size_limit` |
+| TLS verification always on; redirects limited and never followed to private, loopback or link-local addresses | implemented (P1): HTTPS only, `verify=True`, `trust_env=False` (no proxy, CA bundle or credentials taken from the environment), at most 3 redirects, every hop's host must resolve only to public addresses | [`http.py`](../../src/card_market_tracker/infrastructure/http.py), `test_client_rejects_private_redirect` |
+| Polite polling (intervals, jitter, backoff, honest User-Agent); a blocking source becomes `DISABLED`, never worked around | partly implemented (P1): honest User-Agent and the per-source minimum interval; a 429 stops the run (`RATE_LIMITED`). Jitter, backoff and `DISABLED` arrive with source health in P2 (TD-010) | [`http.py`](../../src/card_market_tracker/infrastructure/http.py), `test_rate_limit_spaces_requests` |
+| Source registry with ToS and robots.txt review before any adapter | implemented (P1): TCGdex assessed (`ALLOWED`, OD-03) before its import was built | [`sources/tcgdex.md`](../sources/tcgdex.md) |
 
-**Residual risk (none in P0, high from P2):** no external input exists in P0. Each adapter increment must state its limits and failure behaviour ([context §6.7](../context.md#67-failure-first-checklist)).
+**Residual risk (low in P1, high from P2):** P1 reads one JSON API (TCGdex) on demand. The private-address check resolves the host before httpx connects, so a DNS answer that changes in between (rebinding) is not caught; acceptable for a fixed, Owner-chosen host, to revisit when sources are user-configurable. The check relies on `ipaddress.is_global`, which classifies IPv4-mapped IPv6 addresses correctly from CPython 3.12.4. A full import has no global request cap yet (about 80,000 requests at 1 request/s); runs are on demand until P2 (TD-010). Each adapter increment must state its limits and failure behaviour ([context §6.7](../context.md#67-failure-first-checklist)).
 
 ### Dependencies
 

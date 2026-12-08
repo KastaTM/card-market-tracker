@@ -13,7 +13,7 @@ TCGdex ([source file](../sources/tcgdex.md), OD-03) is the catalog authority for
 `{lang}` is `en`, `es` or `ja`. It is not in the payload: the caller passes the language it requested. P01 requests only `en` and `es`.
 
 ## Schema
-Only the fields below are read; every other field is ignored. Strings are trimmed and must not be blank. Types are strict (no `"1"` for `1`, no `"true"` for `true`). Every TCGdex `id` (set, card, `set.id`) must contain no `:` and no whitespace, because it goes into composed external IDs.
+Only the fields below are read; every other field is ignored. Strings are trimmed and must not be blank. Types are strict (no `"1"` for `1`, no `"true"` for `true`). Every TCGdex `id` (set, card, `set.id`) uses only letters, digits, `.`, `_` and `-`, and is not only dots, because it goes into composed external IDs and URL paths.
 
 **`GET /v2/{lang}/sets`**: a JSON array of set summaries.
 

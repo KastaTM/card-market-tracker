@@ -10,6 +10,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from card_market_tracker.catalog.repositories import CatalogRepositories, UnitOfWork
+from card_market_tracker.infrastructure.db.engine import IMMEDIATE
 from card_market_tracker.infrastructure.db.repositories import (
     SqlCandidateProductRepository,
     SqlCardSetRepository,
@@ -35,8 +36,12 @@ class SqlUnitOfWork:
 
     @contextmanager
     def transaction(self) -> Iterator[CatalogRepositories]:
-        """Commit when the block ends, roll back if it raises."""
-        with Session(self._engine) as session, session.begin():
+        """Commit when the block ends, roll back if it raises.
+
+        `BEGIN IMMEDIATE`: matching reads before it writes, so the transaction
+        takes the write lock first (ADR-0002, single writer).
+        """
+        with Session(self._engine.execution_options(**IMMEDIATE)) as session, session.begin():
             yield sql_repositories(session)
 
 

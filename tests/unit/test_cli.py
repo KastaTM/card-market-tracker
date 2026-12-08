@@ -105,3 +105,11 @@ def test_unreadable_dotenv_is_config_error(
     (record,) = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     assert record["error_category"] == "CONFIG_ERROR"
     assert record["event"] == "config.unreadable"
+
+
+def test_catalog_import_refuses_a_blank_set_id() -> None:
+    from card_market_tracker.cli import main
+
+    with pytest.raises(SystemExit) as exit_:
+        main(["catalog", "import", "--source", "tcgdex", "--set", "  "])
+    assert exit_.value.code == 2
