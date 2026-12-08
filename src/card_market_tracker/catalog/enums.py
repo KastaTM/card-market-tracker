@@ -65,3 +65,36 @@ class SealedProductType(StrEnum):
     SPECIAL_COLLECTION = "SPECIAL_COLLECTION"
     PROMO = "PROMO"
     RETAILER_REGIONAL_EXCLUSIVE = "RETAILER_REGIONAL_EXCLUSIVE"
+
+
+class EntityType(StrEnum):
+    """What an external-ID mapping points to."""
+
+    SET = "SET"
+    PRODUCT = "PRODUCT"
+
+
+class MatchMethod(StrEnum):
+    """How a mapping was established (ADR-0004)."""
+
+    CREATED_FROM_SOURCE = "CREATED_FROM_SOURCE"
+    EXACT_NATURAL_KEY = "EXACT_NATURAL_KEY"
+    MANUAL = "MANUAL"
+
+
+class CandidateReason(StrEnum):
+    """Why a source record is in the review queue (ADR-0004)."""
+
+    INCOMPLETE_KEY = "INCOMPLETE_KEY"
+    AMBIGUOUS = "AMBIGUOUS"
+    UNSUPPORTED_VALUE = "UNSUPPORTED_VALUE"
+    SET_NOT_FOUND = "SET_NOT_FOUND"
+    KEY_CONFLICT = "KEY_CONFLICT"
+    PREVIOUSLY_REJECTED = "PREVIOUSLY_REJECTED"
+    NO_MATCH = "NO_MATCH"
+
+
+class CandidateStatus(StrEnum):
+    OPEN = "OPEN"
+    LINKED = "LINKED"
+    REJECTED = "REJECTED"

@@ -1,17 +1,25 @@
 """Canonical catalog entities (ADR-0003).
 
 `id` is the CMT surrogate ID: `None` until a repository stores the entity.
-External IDs are never part of these entities.
+External IDs are never part of the canonical entities: they live only in
+`ExternalIdMapping` and `CandidateProduct`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import ClassVar
+from decimal import Decimal
+from typing import Any, ClassVar
 
 from card_market_tracker.catalog.enums import (
+    CandidateReason,
+    CandidateStatus,
+    EntityType,
     Language,
+    MatchMethod,
     PrintLine,
     ProductKind,
     ProductLifecycle,
@@ -23,6 +31,7 @@ from card_market_tracker.catalog.identity import (
     EDITION,
     GAME_CODE,
     SET_CODE,
+    SOURCE_ID,
     canonical_number,
     require_pattern,
 )
@@ -129,3 +138,68 @@ class SealedProduct(_Product):
 
 
 Product = Single | SealedProduct
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExternalIdMapping:
+    """`(source, external_id)` -> one canonical set or product (ADR-0003).
+
+    `canonical_id` is a set or product surrogate ID, as `entity_type` says.
+    """
+
+    source: str
+    external_id: str
+    entity_type: EntityType
+    canonical_id: int
+    match_method: MatchMethod
+    match_confidence: Decimal  # 0.000 to 1.000, three decimals (ADR-0004)
+    created_at: datetime
+    updated_at: datetime
+    id: int | None = None
+
+    def __post_init__(self) -> None:
+        require_pattern("source", self.source, SOURCE_ID)
+        _require_text("external_id", self.external_id)
+        confidence = self.match_confidence
+        if not isinstance(confidence, Decimal):
+            raise TypeError("match_confidence must be Decimal, never float")
+        if (
+            not confidence.is_finite()
+            or not 0 <= confidence <= 1
+            or confidence != confidence.quantize(Decimal("0.001"))
+        ):
+            raise ValueError(f"match_confidence must be 0.000 to 1.000: {confidence}")
+        object.__setattr__(self, "created_at", _as_utc("created_at", self.created_at))
+        object.__setattr__(self, "updated_at", _as_utc("updated_at", self.updated_at))
+
+
+@dataclass(frozen=True, kw_only=True)
+class CandidateProduct:
+    """A source record waiting for review. Not a product: its ID is not a product ID."""
+
+    source: str
+    external_id: str
+    # The validated ingestion record as a JSON object.
+    record: Mapping[str, Any] = field(hash=False)
+    reason: CandidateReason
+    first_seen_at: datetime
+    last_seen_at: datetime
+    normalized_key: str | None = None  # `None` when the natural key is incomplete
+    status: CandidateStatus = CandidateStatus.OPEN
+    linked_product_id: int | None = None
+    id: int | None = None
+
+    def __post_init__(self) -> None:
+        require_pattern("source", self.source, SOURCE_ID)
+        _require_text("external_id", self.external_id)
+        if self.normalized_key is not None:
+            _require_text("normalized_key", self.normalized_key)
+        if (self.status is CandidateStatus.LINKED) != (self.linked_product_id is not None):
+            raise ValueError("linked_product_id is set when, and only when, status is LINKED")
+        if not isinstance(self.record, Mapping):
+            raise TypeError("record must be a JSON object")
+        # A private copy in the form a read returns (tuples become lists).
+        stored = json.loads(json.dumps(dict(self.record), allow_nan=False))
+        object.__setattr__(self, "record", stored)
+        object.__setattr__(self, "first_seen_at", _as_utc("first_seen_at", self.first_seen_at))
+        object.__setattr__(self, "last_seen_at", _as_utc("last_seen_at", self.last_seen_at))

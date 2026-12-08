@@ -7,13 +7,16 @@ transaction belong to the caller.
 from __future__ import annotations
 
 from dataclasses import replace
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from card_market_tracker.catalog.entities import (
+    CandidateProduct,
     CardSet,
+    ExternalIdMapping,
     Game,
     Product,
     SealedProduct,
@@ -21,7 +24,11 @@ from card_market_tracker.catalog.entities import (
     ensure_language_fits,
 )
 from card_market_tracker.catalog.enums import (
+    CandidateReason,
+    CandidateStatus,
+    EntityType,
     Language,
+    MatchMethod,
     PrintLine,
     ProductKind,
     ProductLifecycle,
@@ -32,14 +39,22 @@ from card_market_tracker.catalog.enums import (
 from card_market_tracker.catalog.identity import RESERVED_SET_CODE, canonical_number
 from card_market_tracker.catalog.money import Money
 from card_market_tracker.catalog.repositories import (
+    CandidateProductRepository,
     CardSetRepository,
+    ExternalIdMappingRepository,
     GameRepository,
     ProductRepository,
 )
-from card_market_tracker.infrastructure.db.models import CardSetRow, GameRow, ProductRow
+from card_market_tracker.infrastructure.db.models import (
+    CandidateProductRow,
+    CardSetRow,
+    ExternalIdMappingRow,
+    GameRow,
+    ProductRow,
+)
 
 
-def _reject_id(entity: CardSet | Product) -> None:
+def _reject_id(entity: CardSet | Product | ExternalIdMapping | CandidateProduct) -> None:
     if entity.id is not None:
         raise ValueError("surrogate id is assigned by the database, never by the caller")
 
@@ -226,6 +241,133 @@ class SqlProductRepository:
         return None if row is None else _to_sealed(row)
 
 
+def _to_mapping(row: ExternalIdMappingRow) -> ExternalIdMapping:
+    entity_type = EntityType(row.entity_type)
+    canonical_id = row.set_id if entity_type is EntityType.SET else row.product_id
+    if canonical_id is None:
+        raise ValueError(f"mapping {row.id}: no {entity_type} reference")
+    return ExternalIdMapping(
+        id=row.id,
+        source=row.source,
+        external_id=row.external_id,
+        entity_type=entity_type,
+        canonical_id=canonical_id,
+        match_method=MatchMethod(row.match_method),
+        match_confidence=Decimal(row.match_confidence).scaleb(-3),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class SqlExternalIdMappingRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def add(self, mapping: ExternalIdMapping) -> ExternalIdMapping:
+        _reject_id(mapping)
+        is_set = mapping.entity_type is EntityType.SET
+        row = ExternalIdMappingRow(
+            source=mapping.source,
+            external_id=mapping.external_id,
+            entity_type=mapping.entity_type.value,
+            set_id=mapping.canonical_id if is_set else None,
+            product_id=None if is_set else mapping.canonical_id,
+            match_method=mapping.match_method.value,
+            match_confidence=int(mapping.match_confidence.scaleb(3)),
+            created_at=mapping.created_at,
+            updated_at=mapping.updated_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return replace(mapping, id=row.id)
+
+    def find(self, source: str, external_id: str) -> ExternalIdMapping | None:
+        statement = select(ExternalIdMappingRow).where(
+            ExternalIdMappingRow.source == source,
+            ExternalIdMappingRow.external_id == external_id,
+        )
+        row = self._session.scalars(statement).one_or_none()
+        return None if row is None else _to_mapping(row)
+
+
+def _to_candidate(row: CandidateProductRow) -> CandidateProduct:
+    return CandidateProduct(
+        id=row.id,
+        source=row.source,
+        external_id=row.external_id,
+        record=row.record,
+        normalized_key=row.normalized_key,
+        reason=CandidateReason(row.reason),
+        status=CandidateStatus(row.status),
+        linked_product_id=row.linked_product_id,
+        first_seen_at=row.first_seen_at,
+        last_seen_at=row.last_seen_at,
+    )
+
+
+def _write_state(row: CandidateProductRow, candidate: CandidateProduct) -> None:
+    row.record = dict(candidate.record)
+    row.normalized_key = candidate.normalized_key
+    row.reason = candidate.reason.value
+    row.status = candidate.status.value
+    row.linked_product_id = candidate.linked_product_id
+    row.last_seen_at = candidate.last_seen_at
+
+
+class SqlCandidateProductRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def add(self, candidate: CandidateProduct) -> CandidateProduct:
+        _reject_id(candidate)
+        row = CandidateProductRow(
+            source=candidate.source,
+            external_id=candidate.external_id,
+            first_seen_at=candidate.first_seen_at,
+        )
+        _write_state(row, candidate)
+        self._session.add(row)
+        self._session.flush()
+        return replace(candidate, id=row.id)
+
+    def get(self, candidate_id: int) -> CandidateProduct | None:
+        row = self._session.get(CandidateProductRow, candidate_id)
+        return None if row is None else _to_candidate(row)
+
+    def find_open(self, source: str, external_id: str) -> CandidateProduct | None:
+        statement = select(CandidateProductRow).where(
+            CandidateProductRow.source == source,
+            CandidateProductRow.external_id == external_id,
+            CandidateProductRow.status == CandidateStatus.OPEN.value,
+        )
+        row = self._session.scalars(statement).one_or_none()
+        return None if row is None else _to_candidate(row)
+
+    def find_latest(self, source: str, external_id: str) -> CandidateProduct | None:
+        statement = (
+            select(CandidateProductRow)
+            .where(
+                CandidateProductRow.source == source,
+                CandidateProductRow.external_id == external_id,
+            )
+            # IDs only grow; timestamps depend on the host clock.
+            .order_by(CandidateProductRow.id.desc())
+            .limit(1)
+        )
+        row = self._session.scalars(statement).one_or_none()
+        return None if row is None else _to_candidate(row)
+
+    def update(self, candidate: CandidateProduct) -> None:
+        row = None if candidate.id is None else self._session.get(CandidateProductRow, candidate.id)
+        if row is None:
+            raise ValueError(f"unknown candidate id: {candidate.id}")
+        stored = (row.source, row.external_id, row.first_seen_at)
+        if stored != (candidate.source, candidate.external_id, candidate.first_seen_at):
+            raise ValueError(f"candidate {row.id}: identity fields never change")
+        _write_state(row, candidate)
+        self._session.flush()
+
+
 if TYPE_CHECKING:
 
     def _implements_protocols(session: Session) -> None:
@@ -233,3 +375,5 @@ if TYPE_CHECKING:
         _games: GameRepository = SqlGameRepository(session)
         _sets: CardSetRepository = SqlCardSetRepository(session)
         _products: ProductRepository = SqlProductRepository(session)
+        _mappings: ExternalIdMappingRepository = SqlExternalIdMappingRepository(session)
+        _candidates: CandidateProductRepository = SqlCandidateProductRepository(session)
