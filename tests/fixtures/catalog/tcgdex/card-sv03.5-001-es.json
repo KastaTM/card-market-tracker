@@ -1,0 +1,27 @@
+{
+  "category": "Pokémon",
+  "id": "sv03.5-001",
+  "illustrator": "Yuu Nishida",
+  "image": "https://assets.tcgdex.net/es/sv/sv03.5/001",
+  "localId": "001",
+  "name": "Bulbasaur",
+  "rarity": "Común",
+  "set": {
+    "cardCount": {
+      "official": 165,
+      "total": 207
+    },
+    "id": "sv03.5",
+    "logo": "https://assets.tcgdex.net/es/sv/sv03.5/logo",
+    "name": "151",
+    "symbol": "https://assets.tcgdex.net/univ/sv/sv03.5/symbol"
+  },
+  "variants": {
+    "firstEdition": false,
+    "holo": false,
+    "normal": true,
+    "reverse": true,
+    "wPromo": false
+  },
+  "hp": 70
+}

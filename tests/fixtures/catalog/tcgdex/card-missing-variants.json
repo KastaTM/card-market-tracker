@@ -1,0 +1,18 @@
+{
+  "category": "Pokemon",
+  "id": "me06-001",
+  "illustrator": "Satoshi Ito",
+  "image": "https://assets.tcgdex.net/en/me/me06/001",
+  "localId": "001",
+  "name": "Heracross",
+  "rarity": "Common",
+  "set": {
+    "cardCount": {
+      "official": 103,
+      "total": 141
+    },
+    "id": "me06",
+    "name": "Delta Reign"
+  },
+  "hp": 130
+}

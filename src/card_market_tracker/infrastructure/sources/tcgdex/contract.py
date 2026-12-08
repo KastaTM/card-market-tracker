@@ -1,0 +1,150 @@
+"""Ingestion models of `docs/data-contracts/catalog-tcgdex-v1.md`.
+
+Raw TCGdex JSON is untrusted: it is validated here and nothing else crosses the
+boundary. Unknown fields are ignored; a missing required field, a wrong type or
+an explicit `null` anywhere is a contract violation (`INVALID_PAYLOAD`), and an
+empty list where items are expected is `EMPTY_RESULT`.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    NonNegativeInt,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
+
+NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# IDs go into composed external IDs (`card:<id>:<lang>:<flag>`): no `:` or whitespace.
+TcgdexId = Annotated[str, StringConstraints(pattern=r"^[^:\s]+$")]
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _iso_date(value: object) -> date:
+    # The null check runs in Python mode, where a strict date refuses JSON text.
+    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
+        raise ValueError("expected a YYYY-MM-DD date")
+    return date.fromisoformat(value)
+
+
+IsoDate = Annotated[date, BeforeValidator(_iso_date)]
+TcgdexLanguage = Literal["en", "es", "ja"]  # the `{lang}` path segment
+
+
+class InvalidPayload(ValueError):
+    """The payload breaks the contract: log `error_category=INVALID_PAYLOAD`."""
+
+
+class EmptyResult(ValueError):
+    """Zero items where the contract expects some: log `error_category=EMPTY_RESULT`."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_nulls(cls, data: Any) -> Any:
+        # TCGdex omits absent fields; an explicit null is a schema change.
+        if isinstance(data, dict):
+            nulls = sorted(key for key, value in data.items() if value is None)
+            if nulls:
+                raise ValueError(f"unexpected null in {', '.join(nulls)}")
+        return data
+
+
+class CardCount(_Model):
+    total: NonNegativeInt
+    official: NonNegativeInt
+
+
+class SetSummary(_Model):
+    """An item of `GET /v2/{lang}/sets`."""
+
+    id: TcgdexId
+    name: NonBlank
+    cardCount: CardCount
+
+
+class Serie(_Model):
+    id: NonBlank
+    name: NonBlank
+
+
+class CardSummary(_Model):
+    """An item of a set's `cards` list: only `id` is needed (cards are fetched one by one)."""
+
+    id: TcgdexId
+    localId: NonBlank | None = None
+    name: NonBlank | None = None
+
+
+class SetDetail(_Model):
+    """`GET /v2/{lang}/sets/{id}`."""
+
+    id: TcgdexId
+    name: NonBlank
+    cardCount: CardCount
+    cards: list[CardSummary]
+    serie: Serie | None = None
+    releaseDate: IsoDate | None = None
+
+
+class CardSetRef(_Model):
+    id: TcgdexId
+    name: NonBlank
+
+
+class Card(_Model):
+    """`GET /v2/{lang}/cards/{id}`.
+
+    `localId` and `variants` are natural-key inputs: when absent (incomplete
+    ES/JA cards) the record still validates and matching sends it to the
+    candidate queue as `INCOMPLETE_KEY` (ADR-0004).
+    """
+
+    id: TcgdexId
+    name: NonBlank
+    set: CardSetRef
+    localId: NonBlank | None = None
+    rarity: NonBlank | None = None
+    variants: dict[NonBlank, bool] | None = None
+
+
+_SET_LIST = TypeAdapter(list[SetSummary], config=ConfigDict(strict=True))
+_SET = TypeAdapter(SetDetail)
+_CARD = TypeAdapter(Card)
+
+
+def _validate[T](adapter: TypeAdapter[T], payload: str | bytes) -> T:
+    try:
+        return adapter.validate_json(payload)
+    except ValidationError as error:
+        raise InvalidPayload(str(error)) from None
+
+
+def parse_set_list(payload: str | bytes) -> tuple[SetSummary, ...]:
+    sets: list[SetSummary] = _validate(_SET_LIST, payload)
+    if not sets:
+        raise EmptyResult("TCGdex returned no sets")
+    return tuple(sets)
+
+
+def parse_set(payload: str | bytes) -> SetDetail:
+    detail = _validate(_SET, payload)
+    if not detail.cards:
+        raise EmptyResult(f"TCGdex set {detail.id!r} has no cards")
+    return detail
+
+
+def parse_card(payload: str | bytes) -> Card:
+    return _validate(_CARD, payload)

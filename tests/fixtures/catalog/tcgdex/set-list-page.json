@@ -1,0 +1,30 @@
+[
+  {
+    "id": "basep",
+    "name": "Wizards Black Star Promos",
+    "logo": "https://assets.tcgdex.net/en/base/basep/logo",
+    "symbol": "https://assets.tcgdex.net/univ/base/basep/symbol",
+    "cardCount": {
+      "total": 53,
+      "official": 53
+    }
+  },
+  {
+    "id": "wp",
+    "name": "W Promotional",
+    "cardCount": {
+      "total": 7,
+      "official": 7
+    }
+  },
+  {
+    "id": "base3",
+    "name": "Fossil",
+    "logo": "https://assets.tcgdex.net/en/base/base3/logo",
+    "symbol": "https://assets.tcgdex.net/univ/base/base3/symbol",
+    "cardCount": {
+      "total": 62,
+      "official": 62
+    }
+  }
+]
