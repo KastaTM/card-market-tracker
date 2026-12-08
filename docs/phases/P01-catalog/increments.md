@@ -81,6 +81,9 @@ Covers: AC-10      Depends on: INC-01-04 (ADR-0004 Accepted)
 **Change:** `normalization/matching.py`: pure function(s) implementing ADR-0004 over a source-neutral match input (natural-key fields + source + external ID) and repository protocols, returning a closed `MatchOutcome` (link existing / create canonical / candidate with reason) plus method and confidence. A `catalog` service applies an outcome through the repositories in one transaction. No source-specific code.
 **Tests:** written by the `qa` subagent from ADR-0004, before or independently of the implementation: `test_match_existing_mapping_is_stable`, `test_match_exact_natural_key`, `test_language_mismatch_never_matches`, `test_ambiguous_goes_to_candidate`, `test_matching_is_idempotent`, plus property-style cases for missing fields. Per-package coverage ≥ 90 % for `catalog/` and `normalization/` (gate if PSC-01 approved, otherwise `coverage report --include` output in the report).
 **Out of scope:** fuzzy or ML matching beyond what ADR-0004 allows; any source parsing; candidate resolution.
+**ADR-0004 clarifications (Owner, 2026-12-08, from the PR #22 open questions):** these settle two wording gaps in the Accepted ADR-0004 without superseding it. Implementation and `qa` tests follow them.
+1. When a record with an `OPEN` candidate links later through an existing mapping (step 3, for example a `KEY_CONFLICT` the source corrected), the service marks that candidate `LINKED` with `linked_product_id`. This write takes precedence over "`LINK_EXISTING` through step 3 writes nothing"; a second run then writes nothing, so idempotency holds.
+2. Updating an existing `OPEN` candidate refreshes `normalized_key` together with `record`, `reason` and `last_seen_at`, so the sticky-`REJECTED` rule compares the current key.
 **Done when:** gates PASS in CI · `qa` authorship stated · `reviewer` + `arq` OK · Orchestrator review comment · Owner approval · STATUS updated.
 
 ---
