@@ -26,6 +26,11 @@ from card_market_tracker.catalog.enums import (
     SingleVariant,
 )
 from card_market_tracker.catalog.money import Money
+from card_market_tracker.catalog.repositories import (
+    CardSetRepository,
+    GameRepository,
+    ProductRepository,
+)
 from card_market_tracker.infrastructure.db import engine as db_engine
 from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.models import Base, CardSetRow
@@ -237,6 +242,28 @@ def test_add_rejects_caller_chosen_id(session: Session) -> None:
         SqlProductRepository(session).add(replace(_single(set_id), id=500))
     with pytest.raises(ValueError, match="id"):
         _add_set(session, code="me06", id=500)
+
+
+def test_sql_repositories_work_through_the_protocols(session: Session) -> None:
+    games: GameRepository = SqlGameRepository(session)
+    sets: CardSetRepository = SqlCardSetRepository(session)
+    products: ProductRepository = SqlProductRepository(session)
+    game = games.get_by_code("pokemon")
+    assert game is not None and game.id is not None
+    misc = sets.find_by_key(game.id, PrintLine.INTERNATIONAL, "misc")
+    assert misc is not None
+    added = products.add(_sealed(_id(misc)))
+    assert products.get(_id(added)) == added
+
+
+def test_reading_a_stale_number_key_fails(session: Session) -> None:
+    set_id = _id(_add_set(session))
+    products = SqlProductRepository(session)
+    added = products.add(_single(set_id))
+    session.execute(text("UPDATE product SET number = '001' WHERE id = :id"), {"id": added.id})
+    session.expunge_all()
+    with pytest.raises(ValueError, match="stored number"):
+        products.get(_id(added))
 
 
 # -- storage forms ---------------------------------------------------------------------

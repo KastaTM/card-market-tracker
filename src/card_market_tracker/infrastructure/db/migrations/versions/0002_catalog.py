@@ -4,6 +4,9 @@ Creates `game`, `card_set`, `product` and the lookup tables, then loads the look
 values, the `pokemon` game and its reserved `misc` sets. Schema and seed share one
 revision so the downgrade (drop, children first) also works on a populated database.
 
+`cmt-migration`, the `first_seen_source` of the seeded sets, marks seed rows; it
+is not a source of `docs/sources/`.
+
 Literals on purpose: a migration never imports the domain enums, which move on.
 
 Revision ID: 0002

@@ -3,6 +3,10 @@
 The caller owns the transaction: repositories write but never commit. `add`
 returns the stored entity with its new surrogate ID and rejects one that already
 has an ID. Games are created by data migrations, so they are read-only here.
+
+A duplicate natural key is not an expected outcome: look it up with `find_*`
+first. `add` then raises the storage layer's error, which is fatal to the
+transaction and must be left to roll it back.
 """
 
 from __future__ import annotations

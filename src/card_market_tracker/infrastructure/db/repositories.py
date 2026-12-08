@@ -7,6 +7,7 @@ transaction belong to the caller.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,6 +31,11 @@ from card_market_tracker.catalog.enums import (
 )
 from card_market_tracker.catalog.identity import RESERVED_SET_CODE, canonical_number
 from card_market_tracker.catalog.money import Money
+from card_market_tracker.catalog.repositories import (
+    CardSetRepository,
+    GameRepository,
+    ProductRepository,
+)
 from card_market_tracker.infrastructure.db.models import CardSetRow, GameRow, ProductRow
 
 
@@ -123,7 +129,11 @@ def _to_row(product: Product) -> ProductRow:
 
 
 def _to_single(row: ProductRow) -> Single:
-    assert row.printed_number is not None and row.variant is not None  # ck_product_single_columns
+    if row.printed_number is None or row.variant is None:
+        raise ValueError(f"product {row.id}: incomplete single row")
+    # The entity derives its number, so a stored key from an older rule must not pass.
+    if row.number != canonical_number(row.printed_number):
+        raise ValueError(f"product {row.id}: stored number does not match the printed one")
     return Single(
         id=row.id,
         set_id=row.set_id,
@@ -140,8 +150,8 @@ def _to_single(row: ProductRow) -> Single:
 
 
 def _to_sealed(row: ProductRow) -> SealedProduct:
-    # ck_product_sealed_columns
-    assert row.product_type is not None and row.region is not None and row.edition is not None
+    if row.product_type is None or row.region is None or row.edition is None:
+        raise ValueError(f"product {row.id}: incomplete sealed row")
     msrp = None
     if row.msrp_amount_minor is not None and row.msrp_currency is not None:
         msrp = Money.from_minor_units(row.msrp_amount_minor, row.msrp_currency)
@@ -214,3 +224,12 @@ class SqlProductRepository:
         )
         row = self._session.scalars(statement).one_or_none()
         return None if row is None else _to_sealed(row)
+
+
+if TYPE_CHECKING:
+
+    def _implements_protocols(session: Session) -> None:
+        """Type-check only: mypy fails here if an implementation drifts from its protocol."""
+        _games: GameRepository = SqlGameRepository(session)
+        _sets: CardSetRepository = SqlCardSetRepository(session)
+        _products: ProductRepository = SqlProductRepository(session)
