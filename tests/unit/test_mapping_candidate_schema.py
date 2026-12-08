@@ -228,6 +228,12 @@ def test_external_ids_not_domain_identity(engine: Engine) -> None:
         columns = {column["name"] for column in inspector.get_columns(table)}
         assert not any("external" in name for name in columns), table
         assert not {"source", "first_seen_source"} & keys, table
+    # The two tables that hold external IDs keep a surrogate key and point only at it.
+    for table in sorted(QUEUE_TABLES):
+        assert inspector.get_pk_constraint(table)["constrained_columns"] == ["id"], table
+        for foreign_key in inspector.get_foreign_keys(table):
+            assert foreign_key["referred_table"] in {"card_set", "product"}, table
+            assert foreign_key["referred_columns"] == ["id"], table
 
 
 # -- candidate queue ---------------------------------------------------------------------
