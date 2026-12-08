@@ -455,8 +455,9 @@ def test_migrated_schema_sql_matches_models(engine: Engine, tmp_path: Path) -> N
     models_engine.dispose()
     migrated = _objects(tmp_path / "cmt.sqlite3")
     assert migrated == _objects(from_models)
-    for table in ("game", "card_set", "product"):
+    for table in ("game", "card_set", "product", "external_id_mapping", "candidate_product"):
         assert "AUTOINCREMENT" in migrated[table]
+    assert "WHERE status = 'OPEN'" in migrated["uq_candidate_product_open"]
     assert "WHERE kind = 'SINGLE'" in migrated["uq_product_single_key"]
     assert "WHERE kind = 'SEALED'" in migrated["uq_product_sealed_key"]
 
@@ -466,6 +467,14 @@ def test_downgrade_works_with_catalog_data(engine: Engine) -> None:
         set_id = _id(_add_set(session))
         SqlProductRepository(session).add(_single(set_id))
         SqlProductRepository(session).add(_sealed(set_id))
+        session.execute(
+            text(
+                "INSERT INTO external_id_mapping (source, external_id, entity_type, set_id,"
+                " match_method, match_confidence, created_at, updated_at) VALUES"
+                " ('tcgdex', 'x', 'SET', :set_id, 'MANUAL', 1000, :at, :at)"
+            ),
+            {"set_id": set_id, "at": "2026-12-08T00:00:00.000000Z"},
+        )
     migrate.downgrade(engine, "base")
     with engine.connect() as conn:
         tables = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))

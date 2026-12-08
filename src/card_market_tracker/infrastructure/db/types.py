@@ -1,8 +1,10 @@
-"""SQLite storage forms for time (ADR-0003): fixed-width UTC text and ISO dates."""
+"""SQLite storage forms (ADR-0003): fixed-width UTC text, ISO dates and JSON text."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime
+from typing import Any
 
 from sqlalchemy import Dialect, Text
 from sqlalchemy.types import TypeDecorator
@@ -45,3 +47,25 @@ class IsoDate(TypeDecorator[date]):
 
     def process_result_value(self, value: str | None, dialect: Dialect) -> date | None:
         return None if value is None else date.fromisoformat(value)
+
+
+class JsonObject(TypeDecorator[dict[str, Any]]):
+    """A JSON object in a `TEXT` column, with sorted keys so equal records look equal.
+
+    Not SQLAlchemy's `JSON`: its column type has numeric affinity in SQLite. Non-ASCII
+    stays escaped, so a lone surrogate from a source cannot break the write.
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value: dict[str, Any] | None, dialect: Dialect) -> str | None:
+        if value is None:
+            return None
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        loaded: dict[str, Any] = json.loads(value)
+        return loaded

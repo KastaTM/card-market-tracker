@@ -2,13 +2,15 @@
 
 Alembic autogenerate compares against `Base.metadata`, but it ignores `CHECK`s,
 partial-index `WHERE`s and `AUTOINCREMENT`; `test_migrated_schema_sql_matches_models`
-covers those by comparing the SQL itself. No external ID lives in these tables.
+covers those by comparing the SQL itself. External IDs live only in
+`external_id_mapping` and `candidate_product`, never in the catalog tables.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -23,13 +25,17 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from card_market_tracker.catalog.enums import (
+    CandidateReason,
+    CandidateStatus,
+    EntityType,
     Language,
+    MatchMethod,
     PrintLine,
     ProductKind,
     ProductLifecycle,
     Region,
 )
-from card_market_tracker.infrastructure.db.types import IsoDate, UtcDateTime
+from card_market_tracker.infrastructure.db.types import IsoDate, JsonObject, UtcDateTime
 
 # Stable constraint names, so migrations can drop and recreate them on SQLite.
 NAMING_CONVENTION = {
@@ -171,3 +177,70 @@ class ProductRow(Base):
     exclusivity: Mapped[str | None] = mapped_column(Text)
     msrp_amount_minor: Mapped[int | None] = mapped_column(Integer)
     msrp_currency: Mapped[str | None] = mapped_column(Text)
+
+
+_ENTITY_REFERENCE = (
+    "(entity_type = 'SET' AND set_id IS NOT NULL AND product_id IS NULL) OR "
+    "(entity_type = 'PRODUCT' AND product_id IS NOT NULL AND set_id IS NULL)"
+)
+
+
+class ExternalIdMappingRow(Base):
+    __tablename__ = "external_id_mapping"
+    __table_args__ = (
+        UniqueConstraint("source", "external_id"),
+        _one_of("entity_type", EntityType),
+        CheckConstraint(_ENTITY_REFERENCE, name="entity_reference"),
+        _one_of("match_method", MatchMethod),
+        CheckConstraint(
+            "typeof(match_confidence) = 'integer' AND match_confidence BETWEEN 0 AND 1000",
+            name="match_confidence",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(Text)
+    external_id: Mapped[str] = mapped_column(Text)
+    entity_type: Mapped[str] = mapped_column(Text)
+    set_id: Mapped[int | None] = mapped_column(Integer, _reference("card_set.id"))
+    product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
+    match_method: Mapped[str] = mapped_column(Text)
+    match_confidence: Mapped[int] = mapped_column(Integer)  # thousandths
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class CandidateProductRow(Base):
+    __tablename__ = "candidate_product"
+    __table_args__ = (
+        _one_of("reason", CandidateReason),
+        _one_of("status", CandidateStatus),
+        # CASE: `json_type` raises on text that is not JSON.
+        CheckConstraint(
+            "CASE WHEN json_valid(record) THEN json_type(record) = 'object' ELSE 0 END",
+            name="record",
+        ),
+        CheckConstraint("(status = 'LINKED') = (linked_product_id IS NOT NULL)", name="linked"),
+        Index(
+            "uq_candidate_product_open",
+            "source",
+            "external_id",
+            unique=True,
+            sqlite_where=text("status = 'OPEN'"),
+        ),
+        # Latest candidate of a record, whatever its status.
+        Index("ix_candidate_product_source_external_id", "source", "external_id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(Text)
+    external_id: Mapped[str] = mapped_column(Text)
+    record: Mapped[dict[str, Any]] = mapped_column(JsonObject)
+    normalized_key: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    linked_product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
+    first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)

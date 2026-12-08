@@ -12,6 +12,7 @@ GAME_CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # Set codes come from source set IDs, which use dots and hyphens (`sv03.5`, `p-a`).
 SET_CODE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 EDITION = GAME_CODE
+SOURCE_ID = GAME_CODE  # the source's file name in `docs/sources/`
 RESERVED_SET_CODE = "misc"
 
 _DIGIT_RUN = re.compile(r"[0-9]+")

@@ -13,7 +13,15 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from card_market_tracker.catalog.entities import CardSet, Game, Product, SealedProduct, Single
+from card_market_tracker.catalog.entities import (
+    CandidateProduct,
+    CardSet,
+    ExternalIdMapping,
+    Game,
+    Product,
+    SealedProduct,
+    Single,
+)
 from card_market_tracker.catalog.enums import (
     Language,
     PrintLine,
@@ -52,3 +60,29 @@ class ProductRepository(Protocol):
         region: Region,
         edition: str,
     ) -> SealedProduct | None: ...
+
+
+class ExternalIdMappingRepository(Protocol):
+    """Automation never re-points a mapping (ADR-0004), so there is no update."""
+
+    def add(self, mapping: ExternalIdMapping) -> ExternalIdMapping: ...
+
+    def find(self, source: str, external_id: str) -> ExternalIdMapping | None: ...
+
+
+class CandidateProductRepository(Protocol):
+    def add(self, candidate: CandidateProduct) -> CandidateProduct: ...
+
+    def get(self, candidate_id: int) -> CandidateProduct | None: ...
+
+    def find_open(self, source: str, external_id: str) -> CandidateProduct | None:
+        """The only `OPEN` candidate of this source record, if any."""
+        ...
+
+    def find_latest(self, source: str, external_id: str) -> CandidateProduct | None:
+        """The candidate created last, whatever its status."""
+        ...
+
+    def update(self, candidate: CandidateProduct) -> None:
+        """Store a new state; `source`, `external_id` and `first_seen_at` never change."""
+        ...
