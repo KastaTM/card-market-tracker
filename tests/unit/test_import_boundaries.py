@@ -90,3 +90,11 @@ def test_scanner_allows_domain_to_domain_import(tmp_path: Path) -> None:
 @pytest.mark.parametrize("package", ALL_PACKAGES)
 def test_module_package_imports(package: str) -> None:
     importlib.import_module(f"card_market_tracker.{package}")
+
+
+def test_catalog_does_not_import_normalization() -> None:
+    """Dependencies point inward (context §6.2): `normalization` -> `catalog`, never back."""
+    root = PACKAGE_ROOT
+    for path in sorted((root / "catalog").rglob("*.py")):
+        for module in _imported_modules(path, root):
+            assert not module.startswith("card_market_tracker.normalization"), (path.name, module)
