@@ -10,7 +10,7 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | INC-01-03 — Catalog domain model and schema | A | merged | #20 | CI green on head `5823e0d` |
 | INC-01-04 — External-ID mapping and review queue schema | A | merged | #22 | CI green on head `737c31d`; open questions on ADR-0004 in PR #22 |
 | INC-01-05 — Matching engine | A | merged | #25 | Tests by `qa`; CI green on head `2cf3f8d` |
-| INC-01-06 — Catalog data contract v1 | A | in review | — | Code in `infrastructure/sources/tcgdex/` (Owner, 2026-12-08) |
+| INC-01-06 — Catalog data contract v1 | A | in review | #27 | Code in `infrastructure/sources/tcgdex/` (Owner, 2026-12-08) |
 | INC-01-07 — First catalog source and `cmt catalog import` | A | planned | — | Source: TCGdex (OD-03) |
 | INC-01-08 — Sealed catalog | A | planned | — | Route: curated file (OD-02) |
 
