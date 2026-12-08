@@ -11,7 +11,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Rate limit | None documented. Self-imposed proposal: ≤ 1 request/s, sequential, honest User-Agent, local cache, full catalog resync at most daily. |
 | Polling interval | Proposed: daily set-list check; per-set card fetch only when a set is new or changed. |
 | Owner module | `catalog` (adapter in `infrastructure`, not yet built) |
-| Verdict | ALLOWED |
+| Verdict | ALLOWED (robots.txt reading accepted by the Owner 2026-12-08, OD-03) |
 | Health status | DISABLED (no adapter yet) |
 
 ## Notes
