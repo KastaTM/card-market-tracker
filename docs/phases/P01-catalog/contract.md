@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | APPROVED by Owner 2026-12-08 (incl. OD-06). OD-01…OD-05 still open |
+| Status | APPROVED by Owner 2026-12-08 (incl. OD-06). OD-01, OD-02, OD-03 decided 2026-12-08; OD-04, OD-05 open |
 | Drafted | 2026-12-08 by Orchestrator (skill `cmt-phase-contract`) |
 | Source | `docs/context.md` v2.4 §4, §5, §6, §11, §12 (P1 row), §13, §14.1, §15, Appendices A and E; P00 `decision.md` and `retro.md`; `docs/TECHNICAL_DEBT.md`; ADR-0001, ADR-0002 |
 | Baseline | `main` @ `d69a07ac2ec8f27c4e9067b3da88030be126ea5c` · `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `5b7f9d853e81a4dd24a9edf25e339f4e6085b07f72963e8ba148381760b8a86c` |
@@ -49,9 +49,9 @@ The context §12 P1 row, exactly, plus what it needs to exist (persistence and m
 ## Owner decisions (required; the Orchestrator does not decide these)
 | ID | Decision | Input | Needed before |
 |---|---|---|---|
-| OD-01 | **Q4 — language priority**: ES only, ES + EN, or ES + EN + JP for P1 data loading. (Schema treats language as identity for any language regardless.) | SPIKE-01-01 coverage matrix | INC-01-01 |
-| OD-02 | **Q2 — sealed catalog route**: (a) a curated sealed catalog file maintained in the repo, (b) a catalog source that covers sealed, or (c) a mix. A choice that defers sealed beyond P1 would be a roadmap change. | SPIKE-01-01 sealed coverage | INC-01-08 |
-| OD-03 | **First catalog source** for singles, from the sources rated `ALLOWED` by SPIKE-01-01. | SPIKE-01-01 verdicts | INC-01-06 |
+| OD-01 | **DECIDED by Owner 2026-12-08: ES + EN in P01; JP deferred to a later phase (needs its own sets and a JP-to-international set mapping).** **Q4 — language priority**: ES only, ES + EN, or ES + EN + JP for P1 data loading. (Schema treats language as identity for any language regardless.) | SPIKE-01-01 coverage matrix | INC-01-01 |
+| OD-02 | **DECIDED by Owner 2026-12-08: (a) curated sealed catalog file in the repo, maintained by the Owner.** **Q2 — sealed catalog route**: (a) a curated sealed catalog file maintained in the repo, (b) a catalog source that covers sealed, or (c) a mix. A choice that defers sealed beyond P1 would be a roadmap change. | SPIKE-01-01 sealed coverage | INC-01-08 |
+| OD-03 | **DECIDED by Owner 2026-12-08: TCGdex (`docs/sources/tcgdex.md`); the Owner accepts the robots.txt reading (the `Disallow: /` targets crawlers, API use allowed).** **First catalog source** for singles, from the sources rated `ALLOWED` by SPIKE-01-01. | SPIKE-01-01 verdicts | INC-01-06 |
 | OD-04 | Accept **ADR-0003 canonical identity scheme** (surrogate ID form, natural keys, candidate identity). | INC-01-01 PR | INC-01-03 |
 | OD-05 | Accept **ADR-0004 matching strategy** (match methods, confidence semantics, which outcomes auto-link vs. go to the queue). | INC-01-01 PR | INC-01-05 |
 | OD-06 | **APPROVED by Owner 2026-12-08.** Approve new runtime dependencies: `sqlalchemy` 2.x and `alembic` (decided in context §7, listed for Lane A), `httpx` (§7 "Proposed"). Each must have ARM64 wheels. No other dependency without a new Owner OK. | This contract | INC-01-02 (sqlalchemy, alembic), INC-01-07 (httpx) |
