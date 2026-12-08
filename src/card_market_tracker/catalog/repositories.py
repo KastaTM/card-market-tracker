@@ -1,0 +1,50 @@
+"""Repository protocols of the catalog. Implementations live in `infrastructure.db`.
+
+The caller owns the transaction: repositories write but never commit. `add`
+returns the stored entity with its new surrogate ID and rejects one that already
+has an ID. Games are created by data migrations, so they are read-only here.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from card_market_tracker.catalog.entities import CardSet, Game, Product, SealedProduct, Single
+from card_market_tracker.catalog.enums import (
+    Language,
+    PrintLine,
+    Region,
+    SealedProductType,
+    SingleVariant,
+)
+
+
+class GameRepository(Protocol):
+    def get_by_code(self, code: str) -> Game | None: ...
+
+
+class CardSetRepository(Protocol):
+    def add(self, card_set: CardSet) -> CardSet: ...
+
+    def get(self, set_id: int) -> CardSet | None: ...
+
+    def find_by_key(self, game_id: int, print_line: PrintLine, code: str) -> CardSet | None: ...
+
+
+class ProductRepository(Protocol):
+    def add(self, product: Product) -> Product: ...
+
+    def get(self, product_id: int) -> Product | None: ...
+
+    def find_single(
+        self, set_id: int, number: str, language: Language, variant: SingleVariant
+    ) -> Single | None: ...
+
+    def find_sealed(
+        self,
+        set_id: int,
+        product_type: SealedProductType,
+        language: Language,
+        region: Region,
+        edition: str,
+    ) -> SealedProduct | None: ...
