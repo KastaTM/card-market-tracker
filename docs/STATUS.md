@@ -5,7 +5,7 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
 | SPIKE-01-01 — Catalog source assessment | C | merged | #16 | OD-01…OD-03 decided 2026-12-08 |
-| INC-01-01 — ADR-0003 identity + ADR-0004 matching | A | in review | — | ADRs Proposed; Owner decides OD-04, OD-05 on the PR |
+| INC-01-01 — ADR-0003 identity + ADR-0004 matching | A | in review | #18 | ADR-0003, ADR-0004 Accepted (OD-04, OD-05 approved by Owner 2026-12-08) |
 | INC-01-02 — Persistence foundation (SQLAlchemy, Alembic) | A | merged | #15 | CI green on head `2fb43b2` |
 | INC-01-03 — Catalog domain model and schema | A | planned | — | |
 | INC-01-04 — External-ID mapping and review queue schema | A | planned | — | |
