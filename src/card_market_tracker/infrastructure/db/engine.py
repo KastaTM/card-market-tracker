@@ -38,8 +38,17 @@ def _apply_pragmas(dbapi_connection: sqlite3.Connection, _record: Any) -> None:
         cursor.close()
 
 
+IMMEDIATE = {"cmt_begin": "BEGIN IMMEDIATE"}
+
+
 def _begin(connection: Connection) -> None:
-    connection.exec_driver_sql("BEGIN")
+    # A writer that reads first should take the write lock up front (`IMMEDIATE`):
+    # upgrading a deferred read transaction in WAL can fail with SQLITE_BUSY at once,
+    # without waiting for `busy_timeout`. Callers opt in with `execution_options(**IMMEDIATE)`.
+    begin = connection.get_execution_options().get("cmt_begin", "BEGIN")
+    if begin not in ("BEGIN", "BEGIN IMMEDIATE"):
+        raise ValueError(f"unsupported begin statement: {begin!r}")
+    connection.exec_driver_sql(begin)
 
 
 def create_db_engine(path: Path) -> Engine:

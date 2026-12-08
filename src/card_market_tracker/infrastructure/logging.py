@@ -85,3 +85,6 @@ def configure_logging(level: str, stream: TextIO | None = None) -> None:
     setattr(handler, _HANDLER_MARK, True)
     root.addHandler(handler)
     root.setLevel(level)
+    # `httpx`/`httpcore` log full URLs and headers below WARNING (ARCHITECTURE logging rule).
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)

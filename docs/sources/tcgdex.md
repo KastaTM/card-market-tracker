@@ -10,11 +10,12 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | robots.txt status | <https://api.tcgdex.net/robots.txt>: `User-agent: * Disallow: /`, with a comment that it targets crawlers only and that robots may "logically" use the API. API use is therefore consistent with the file; crawling HTML is not. Checked 2026-12-08. |
 | Rate limit | None documented. Self-imposed proposal: ≤ 1 request/s, sequential, honest User-Agent, local cache, full catalog resync at most daily. |
 | Polling interval | Proposed: daily set-list check; per-set card fetch only when a set is new or changed. |
-| Owner module | `catalog` (adapter in `infrastructure`, not yet built) |
+| Owner module | `catalog` (adapter in `infrastructure/sources/tcgdex/`) |
 | Verdict | ALLOWED (robots.txt reading accepted by the Owner 2026-12-08, OD-03) |
-| Health status | DISABLED (no adapter yet) |
+| Health status | DISABLED (source health states arrive in P2; the import runs on demand with `cmt catalog import --source tcgdex`) |
 
 ## Notes
+- **Catalog authority (ADR-0004):** `SET`; `SINGLE` in `en`, `es`. It may create canonical sets and singles; JP (`ja`) is not loaded in P01 (OD-01). Code: `CATALOG_AUTHORITIES` in `src/card_market_tracker/infrastructure/sources/authorities.py`.
 - **Licence:** data under MIT (README of `tcgdex/cards-database`, checked 2026-12-08). Card names, artwork and images remain Pokémon / Nintendo IP; MIT covers the compiled database, not that IP. The `pricing` block (Cardmarket EUR, TCGplayer USD) is third-party price data; whether MIT covers it is **not verified** — do not treat it as a market source without a separate assessment.
 - **Languages (from `https://api.tcgdex.net/status`, checked 2026-12-08):** EN 23,919 / 24,147 cards complete (99.06 %); ES 17,110 / 19,289 (88.70 %); JA 13,361 / 19,272 (69.33 %). Spanish (Latin America) tracked separately (1,804 / 1,864). Per-language set counts from `/v2/{lang}/sets`: EN 221, ES 160, JA 204.
 - **Singles fields** (sample `GET /v2/es/cards/sv03.5-001`): `id`, `localId` (card number "001"), `name`, localised `rarity` ("Común"), `set` (id, name, official/total counts), `variants` booleans (`normal`, `reverse`, `holo`, `firstEdition`, `wPromo`), `pricing` (updated 2026-12-07).

@@ -1,4 +1,5 @@
-"""`cmt` command line: `--version`, `healthcheck` (P00 AC-11), `db upgrade` / `db current`.
+"""`cmt` command line: `--version`, `healthcheck` (P00 AC-11), `db upgrade` / `db current`,
+`catalog import` (P01 AC-13).
 
 Exit codes: 0 ok, 1 unhealthy or failed, 2 configuration or usage error.
 """
@@ -11,6 +12,7 @@ import logging
 import sqlite3
 import tempfile
 from collections.abc import Sequence
+from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 
@@ -21,11 +23,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from card_market_tracker.infrastructure.config import Settings, load_settings
 from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
+from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
+from card_market_tracker.infrastructure.http import SourceClient
 from card_market_tracker.infrastructure.logging import (
     ErrorCategory,
     configure_logging,
     new_run_id,
 )
+from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
+from card_market_tracker.infrastructure.sources.tcgdex.importer import (
+    CatalogImportError,
+    TcgdexImporter,
+    tcgdex_policy,
+)
+from card_market_tracker.normalization.catalog_service import CatalogService
 
 EXIT_OK, EXIT_UNHEALTHY, EXIT_CONFIG = 0, 1, 2
 log = logging.getLogger(__name__)
@@ -42,7 +53,20 @@ def _parser() -> argparse.ArgumentParser:
     db_commands = db.add_subparsers(dest="db_command")
     db_commands.add_parser("upgrade", help="back up an existing database, then migrate to head")
     db_commands.add_parser("current", help="print the current migration revision")
+    catalog = commands.add_parser("catalog", help="canonical catalog")
+    catalog_commands = catalog.add_subparsers(dest="catalog_command")
+    importer = catalog_commands.add_parser("import", help="import sets and singles from a source")
+    importer.add_argument("--source", required=True, choices=sorted(SOURCES))
+    importer.add_argument(
+        "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
+    )
     return parser
+
+
+def _set_id(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be blank")
+    return value.strip()
 
 
 def _check_data_dir(path: Path) -> dict[str, object]:
@@ -79,7 +103,11 @@ def _healthcheck(settings: Settings, run_id: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command is None or (args.command == "db" and args.db_command is None):
+    if (
+        args.command is None
+        or (args.command == "db" and args.db_command is None)
+        or (args.command == "catalog" and args.catalog_command is None)
+    ):
         parser.print_help()
         return EXIT_CONFIG
     run_id = new_run_id()
@@ -110,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.command == "db":
         return _db(args.db_command, settings.data_dir)
+    if args.command == "catalog":
+        return _catalog_import(args.source, args.set_id, settings.data_dir)
     return _healthcheck(settings, run_id)
 
 
@@ -139,4 +169,61 @@ def _db(subcommand: str, data_dir: Path) -> int:
         return EXIT_UNHEALTHY
     log.info("db.upgrade.completed", extra={"revision": revision})
     print(json.dumps({"status": "ok", "revision": revision, "backup": backup and str(backup)}))
+    return EXIT_OK
+
+
+SOURCES = ("tcgdex",)
+
+
+def source_client(source: str) -> SourceClient:
+    """The HTTP client for `source` (tests replace this to use a mock transport)."""
+    user_agent = f"card-market-tracker/{version('card-market-tracker')} (personal catalog sync)"
+    return SourceClient(tcgdex_policy(user_agent))
+
+
+def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
+    path = database_path(data_dir)
+    try:
+        current = migrate.read_revision(path) if path.exists() else None
+    except (sqlite3.Error, SQLAlchemyError) as exc:
+        current, error = None, str(exc)
+    else:
+        error = "database is not at the latest migration: run `cmt db upgrade`"
+    if current is None or current != migrate.head_revision():
+        log.error(
+            "catalog.import.failed",
+            extra={"error_category": ErrorCategory.STORAGE_ERROR, "source": source, "error": error},
+        )
+        return EXIT_UNHEALTHY
+    engine = create_db_engine(path)
+    try:
+        with source_client(source) as client:
+            importer = TcgdexImporter(
+                client, SqlUnitOfWork(engine), CatalogService(CATALOG_AUTHORITIES)
+            )
+            counts = importer.run(set_id)
+    except CatalogImportError as exc:
+        log.error(
+            "catalog.import.failed",
+            extra={
+                "error_category": exc.category,
+                "source": source,
+                "set_id": exc.set_id,
+                "error": str(exc),
+            },
+        )
+        return EXIT_UNHEALTHY
+    except (sqlite3.Error, SQLAlchemyError) as exc:
+        log.error(
+            "catalog.import.failed",
+            extra={
+                "error_category": ErrorCategory.STORAGE_ERROR,
+                "source": source,
+                "error": str(exc),
+            },
+        )
+        return EXIT_UNHEALTHY
+    finally:
+        engine.dispose()
+    print(json.dumps({"status": "ok", "source": source, **asdict(counts)}))
     return EXIT_OK
