@@ -6,7 +6,7 @@ Next action: Executor sessions start SPIKE-01-01 and INC-01-02 (can run in paral
 |---|---|---|---|---|
 | SPIKE-01-01 — Catalog source assessment | C | planned | — | Can start once the contract is approved |
 | INC-01-01 — ADR-0003 identity + ADR-0004 matching | A | planned | — | |
-| INC-01-02 — Persistence foundation (SQLAlchemy, Alembic) | A | planned | — | Needs OD-06 |
+| INC-01-02 — Persistence foundation (SQLAlchemy, Alembic) | A | in review | #15 | OD-06 approved 2026-12-08 |
 | INC-01-03 — Catalog domain model and schema | A | planned | — | |
 | INC-01-04 — External-ID mapping and review queue schema | A | planned | — | |
 | INC-01-05 — Matching engine | A | planned | — | Needs OD-05 |
