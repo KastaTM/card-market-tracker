@@ -27,3 +27,6 @@ gates.md
 
 # Claude Code personal overrides (never shared)
 .claude/settings.local.json
+
+# Local data dir (SQLite database, import logs): never committed.
+/data/
