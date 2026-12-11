@@ -164,3 +164,36 @@ def test_no_entries_is_empty_result(tmp_path: Path) -> None:
         load_directory(tmp_path / "d")
     with pytest.raises(EmptyResult):
         load_directory(tmp_path / "missing")
+
+
+def test_file_over_size_limit_is_rejected(tmp_path: Path) -> None:
+    path = write(tmp_path / "d", [entry()])
+    path.write_text(path.read_text(encoding="utf-8") + " " * 1_000_001, encoding="utf-8")
+    with pytest.raises(InvalidPayload, match="larger than"):
+        load_directory(tmp_path / "d")
+
+
+def test_non_utf8_is_rejected(tmp_path: Path) -> None:
+    directory = tmp_path / "d"
+    directory.mkdir()
+    (directory / "a.json").write_bytes(b'{"contract": "\xff"}')
+    with pytest.raises(InvalidPayload, match="not UTF-8 JSON"):
+        load_directory(directory)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_standard_constants_are_rejected(tmp_path: Path, constant: str) -> None:
+    directory = tmp_path / "d"
+    directory.mkdir()
+    (directory / "a.json").write_text(
+        '{"contract": "catalog-sealed-curated/v1", "products": [' + constant + "]}",
+        encoding="utf-8",
+    )
+    with pytest.raises(InvalidPayload, match="non-standard JSON constant"):
+        load_directory(directory)
+
+
+def test_directory_named_json_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "d" / "x.json").mkdir(parents=True)
+    with pytest.raises(InvalidPayload, match=r"x\.json: not a regular file"):
+        load_directory(tmp_path / "d")

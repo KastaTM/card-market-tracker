@@ -32,7 +32,7 @@ Each entry:
 | `edition` | text | yes | lower-case slug, ≤ 40 chars, e.g. `standard`, `pokemon-center`. Always explicit |
 | `name` | text | yes | the official product name in the entry's language, 1–200 chars |
 | `release_date` | text | no | `YYYY-MM-DD` |
-| `msrp` | object | no | `amount`: decimal **string** with at most 2 decimals (`"59.99"`, never a JSON number); `currency`: `EUR` |
+| `msrp` | object | no | `amount`: decimal **string** with at most 7 integer digits and 2 decimals (`"59.99"`, never a JSON number); `currency`: `EUR` |
 | `exclusivity` | text | no | free text, e.g. a retailer, 1–200 chars |
 | `lifecycle` | text | no | `ANNOUNCED`, `RELEASED`, `DISCONTINUED` or `UNKNOWN` (default) |
 | `provenance` | object | yes | where the Owner confirmed the entry: `url` (an `https://` page, ideally official) and `confirmed_on` (`YYYY-MM-DD`) |
@@ -41,7 +41,7 @@ The natural key (ADR-0003) is `set` + `product_type` + `language` + `region` + `
 
 ## Validation and failure
 - Every file and entry is validated before anything is written. The first violation stops the import with `INVALID_PAYLOAD` and writes nothing; the message names the file, the entry index and its ID, and the field path, never the field's value.
-- Violations: an unknown field; a missing required field; an explicit `null` (omit the field instead); a duplicated JSON key; a value outside the rules above; non-UTF-8 or invalid JSON; a file over 1 MB; an entry ID or a natural key used twice, in the same or another file.
+- Violations: an unknown field; a missing required field; an explicit `null` (omit the field instead); a duplicated JSON key; a value outside the rules above; non-UTF-8 or invalid JSON (`NaN` and `Infinity` included); a file over 1 MB, unreadable, or not a regular file; an entry ID or a natural key used twice, in the same or another file.
 - No entries at all, or no directory, is `EMPTY_RESULT`.
 - A valid entry goes through the matching engine (ADR-0004) in one transaction for the whole import. A set that is not in the catalog makes the entry a candidate (`SET_NOT_FOUND`); import the set from TCGdex first.
 - Re-running is idempotent: an entry already mapped is linked, not created again. Changing `name`, `msrp` or other non-key attributes of an existing entry is not applied yet (TD-009, P2). Changing a natural-key field of an existing `id` links the `id` to its first product; give the new SKU a new `id`.

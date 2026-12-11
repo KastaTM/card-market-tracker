@@ -12,7 +12,7 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | INC-01-05 — Matching engine | A | merged | #25 | Tests by `qa`; CI green on head `2cf3f8d` |
 | INC-01-06 — Catalog data contract v1 | A | merged | #27 | Code in `infrastructure/sources/tcgdex/` (Owner); CI green on head `ac86dfc` |
 | INC-01-07 — First catalog source and `cmt catalog import` | A | merged | #30 | Live import of `det1` OK (36 singles); CI green on head `96f49af`. Full import 2026-12-11: 186/221 sets; fixes + TCG Pocket exclusion (Owner 2026-12-11) in the follow-up PR |
-| INC-01-08 — Sealed catalog | A | planned | — | Route: curated file (OD-02) |
+| INC-01-08 — Sealed catalog | A | in review | — | Route: curated file (OD-02); seed list of 12 entries (me01, me02 × ETB, bundle, display × en, es) |
 
 P00 increments and evidence: docs/phases/P00-foundation/report.md and decision.md.
 

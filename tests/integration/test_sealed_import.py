@@ -133,6 +133,9 @@ def test_sealed_unknown_set_becomes_candidate(engine: Engine, curated: Path) -> 
     with engine.connect() as conn:
         reason = conn.execute(text("SELECT reason FROM candidate_product")).scalar_one()
     assert reason == "SET_NOT_FOUND"
+    again = importer(engine, curated).run()
+    assert again.candidates == 1
+    assert count(engine, "SELECT count(*) FROM candidate_product") == 1  # refreshed, not added
 
 
 def test_sealed_empty_directory_fails(engine: Engine, tmp_path: Path) -> None:

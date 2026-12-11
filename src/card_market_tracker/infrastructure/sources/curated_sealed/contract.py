@@ -204,8 +204,15 @@ def _describe(error: ValidationError) -> str:
 
 def _load_file(path: Path) -> list[LoadedEntry]:
     name = path.name
-    data = path.read_bytes()
-    if len(data) > MAX_FILE_BYTES:
+    try:
+        if not path.is_file():
+            raise InvalidPayload(f"{name}: not a regular file")
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise InvalidPayload(f"{name}: larger than {MAX_FILE_BYTES} bytes")
+        data = path.read_bytes()
+    except OSError as error:
+        raise InvalidPayload(f"{name}: unreadable ({type(error).__name__})") from None
+    if len(data) > MAX_FILE_BYTES:  # grew between stat and read
         raise InvalidPayload(f"{name}: larger than {MAX_FILE_BYTES} bytes")
     try:
         document = json.loads(
