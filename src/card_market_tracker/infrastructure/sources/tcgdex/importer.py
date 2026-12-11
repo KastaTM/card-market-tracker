@@ -12,7 +12,6 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from urllib.parse import quote
 
 from card_market_tracker.catalog.repositories import UnitOfWork
 from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
@@ -24,6 +23,7 @@ from card_market_tracker.infrastructure.sources.tcgdex.contract import (
     InvalidPayload,
     SetDetail,
     TcgdexLanguage,
+    id_path_segment,
     parse_card,
     parse_set,
     parse_set_list,
@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 # `en` first: a new set takes the name of the first language imported (contract v1).
 # Never `ja` in P01 (OD-01): set records skip the language check.
 LANGUAGES: tuple[TcgdexLanguage, ...] = ("en", "es")
+# Series that are not physical cards: TCG Pocket is a digital game (Owner, 2026-12-11).
+EXCLUDED_SERIES = frozenset({"tcgp"})
 NOT_FOUND = 404
 
 
@@ -72,6 +74,7 @@ class ImportCounts:
     candidates: int = 0
     rejected: int = 0
     skipped_cards: int = 0  # listed by a set, 404 on fetch
+    excluded_sets: int = 0  # in an excluded serie (TCG Pocket)
 
     def add(self, other: ImportCounts) -> None:
         for name, value in asdict(other).items():
@@ -84,6 +87,7 @@ class _SetBatch:
     details: dict[TcgdexLanguage, SetDetail] = field(default_factory=dict)
     cards: list[tuple[TcgdexLanguage, Card]] = field(default_factory=list)
     skipped_cards: int = 0
+    excluded: bool = False
 
 
 def _counter(name: str) -> Counter:
@@ -158,7 +162,7 @@ class TcgdexImporter:
         batch = _SetBatch(set_id)
         for language in self._languages:
             try:
-                body = self._client.get(f"/{language}/sets/{quote(set_id, safe='')}")
+                body = self._client.get(f"/{language}/sets/{id_path_segment(set_id)}")
             except SourceRequestError as error:
                 if error.status == NOT_FOUND:
                     log.info(
@@ -167,13 +171,30 @@ class TcgdexImporter:
                     )
                     continue
                 raise CatalogImportError(error.category, str(error), set_id=set_id) from error
-            detail = self._parse(parse_set, body, set_id)
+            try:
+                detail = parse_set(body, allow_empty=True)
+            except InvalidPayload as error:
+                raise _contract_error(error, set_id) from error
+            # Order matters: a payload for another set fails before it can be
+            # excluded or skipped, so a wrong answer can never hide a real set.
             if detail.id != set_id:
                 raise CatalogImportError(
                     ErrorCategory.INVALID_PAYLOAD,
                     f"asked for set {set_id!r}, got {detail.id!r}",
                     set_id=set_id,
                 )
+            if detail.serie is not None and detail.serie.id in EXCLUDED_SERIES:
+                log.info(
+                    "catalog.import.set.excluded",
+                    extra={"source": SOURCE, "set_id": set_id, "serie": detail.serie.id},
+                )
+                return _SetBatch(set_id, excluded=True)
+            if not detail.cards:  # e.g. an old set TCGdex lists in `es` with no cards
+                log.info(
+                    "catalog.import.set.empty_in_language",
+                    extra={"source": SOURCE, "set_id": set_id, "language": language},
+                )
+                continue
             if len(detail.cards) != detail.cardCount.total:  # Owner decision: warn only
                 log.warning(
                     "catalog.import.set.card_count_mismatch",
@@ -194,13 +215,15 @@ class TcgdexImporter:
                     batch.cards.append((language, card))
         if not batch.details:
             raise CatalogImportError(
-                ErrorCategory.EMPTY_RESULT, f"set {set_id!r} not found", set_id=set_id
+                ErrorCategory.EMPTY_RESULT,
+                f"set {set_id!r} not found or has no cards in any language",
+                set_id=set_id,
             )
         return batch
 
     def _fetch_card(self, language: TcgdexLanguage, card_id: str, set_id: str) -> Card | None:
         try:
-            body = self._client.get(f"/{language}/cards/{quote(card_id, safe='')}")
+            body = self._client.get(f"/{language}/cards/{id_path_segment(card_id)}")
         except SourceRequestError as error:
             if error.status == NOT_FOUND:
                 log.warning(
@@ -219,6 +242,8 @@ class TcgdexImporter:
             raise _contract_error(error, set_id) from error
 
     def _store(self, batch: _SetBatch) -> ImportCounts:
+        if batch.excluded:
+            return ImportCounts(excluded_sets=1)
         counts = ImportCounts(sets=1, skipped_cards=batch.skipped_cards)
         processed = _counter("products_processed_total")
         detected = _counter("new_products_detected_total")
