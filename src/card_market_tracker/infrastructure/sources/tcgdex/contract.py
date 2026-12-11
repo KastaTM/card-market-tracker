@@ -11,8 +11,10 @@ from __future__ import annotations
 import re
 from datetime import date
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, unquote
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -24,11 +26,29 @@ from pydantic import (
 )
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-# IDs go into composed external IDs (`card:<id>:<lang>:<flag>`) and URL paths: letters,
-# digits, `.`, `_`, `-` only, and never only dots (`.` or `..` would change the path).
-TcgdexId = Annotated[
-    str, StringConstraints(pattern=r"^[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$")
-]
+# IDs go into composed external IDs (`card:<id>:<lang>:<flag>`) and URL paths. Some
+# TCGdex IDs contain a literal `%` (`exu-%3F`, the Unown "?" card, served at
+# `/cards/exu-%253F`). Allowed: letters, digits, `.`, `_`, `-`, `!`, `%`; never
+# only dots (`.` or `..` would change the path). Defence in depth: the ID must also be
+# safe once percent-decoded, so even a server that decoded twice sees no `/` or `:`.
+_RAW_ID = re.compile(r"[A-Za-z0-9._!%-]+")  # `?` only percent-encoded, as TCGdex sends it
+_DECODED_ID = re.compile(r"[A-Za-z0-9._!?-]*[A-Za-z0-9_!?-][A-Za-z0-9._!?-]*")
+
+
+def _tcgdex_id(value: str) -> str:
+    if not _RAW_ID.fullmatch(value) or not _DECODED_ID.fullmatch(unquote(value)):
+        raise ValueError("not a safe TCGdex ID")
+    return value
+
+
+TcgdexId = Annotated[str, AfterValidator(_tcgdex_id)]
+
+
+def id_path_segment(tcgdex_id: str) -> str:
+    """The ID as one URL path segment: every reserved character encoded, `%` included."""
+    return quote(tcgdex_id, safe="")
+
+
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -79,7 +99,7 @@ class SetSummary(_Model):
 
 
 class Serie(_Model):
-    id: NonBlank
+    id: TcgdexId
     name: NonBlank
 
 
@@ -151,9 +171,10 @@ def parse_set_list(payload: str | bytes) -> tuple[SetSummary, ...]:
     return tuple(sets)
 
 
-def parse_set(payload: str | bytes) -> SetDetail:
+def parse_set(payload: str | bytes, *, allow_empty: bool = False) -> SetDetail:
+    """`allow_empty`: the caller decides what an empty `cards` list means (one language)."""
     detail = _validate(_SET, payload)
-    if not detail.cards:
+    if not detail.cards and not allow_empty:
         raise EmptyResult(f"TCGdex set {detail.id!r} has no cards")
     return detail
 

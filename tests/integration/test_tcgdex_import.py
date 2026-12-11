@@ -284,3 +284,76 @@ def test_import_transaction_takes_the_write_lock_first(engine: Engine, fake: Fak
 
     run(engine, fake)
     assert "BEGIN IMMEDIATE" in statements
+
+
+def test_language_with_no_cards_is_skipped(engine: Engine, fake: FakeTcgdex) -> None:
+    detail = fixture_json("set-me06-es.json")
+    detail["cards"] = []
+    fake.put("/v2/es/sets/me06", detail)
+    result = run(engine, fake)
+    assert (result.sets, result.created) == (1, 6)  # the en cards only
+
+
+def test_tcg_pocket_sets_are_excluded(engine: Engine, fake: FakeTcgdex) -> None:
+    detail = fixture_json("set-me06-en.json")
+    detail["serie"] = {"id": "tcgp", "name": "Pokémon TCG Pocket"}
+    fake.put("/v2/en/sets/me06", detail)
+    result = run(engine, fake)
+    assert (result.excluded_sets, result.sets, result.fetched) == (1, 0, 0)
+    assert counts(engine) == SEEDED
+    assert fake.requests == ["/v2/en/sets/me06"]  # no card is fetched
+
+
+def test_empty_in_every_language_is_empty_result(engine: Engine, fake: FakeTcgdex) -> None:
+    for lang in ("en", "es"):
+        detail = fixture_json(f"set-me06-{lang}.json")
+        detail["cards"] = []
+        fake.put(f"/v2/{lang}/sets/me06", detail)
+    with pytest.raises(CatalogImportError) as error:
+        run(engine, fake)
+    assert error.value.category is ErrorCategory.EMPTY_RESULT
+
+
+def test_excluded_serie_in_a_later_language_still_excludes(
+    engine: Engine, fake: FakeTcgdex
+) -> None:
+    detail = fixture_json("set-me06-es.json")
+    detail["serie"] = {"id": "tcgp", "name": "Pokémon TCG Pocket"}
+    fake.put("/v2/es/sets/me06", detail)
+    result = run(engine, fake)
+    assert (result.excluded_sets, result.sets) == (1, 0)
+    assert counts(engine) == SEEDED
+
+
+def test_wrong_set_id_fails_before_exclusion(engine: Engine, fake: FakeTcgdex) -> None:
+    detail = fixture_json("set-me06-en.json")
+    detail["id"] = "sv03.5"
+    detail["serie"] = {"id": "tcgp", "name": "Pokémon TCG Pocket"}
+    fake.put("/v2/en/sets/me06", detail)
+    with pytest.raises(CatalogImportError) as error:
+        run(engine, fake)
+    assert error.value.category is ErrorCategory.INVALID_PAYLOAD
+
+
+def test_card_ids_with_percent_and_bang_are_fetched_and_mapped(
+    engine: Engine, fake: FakeTcgdex
+) -> None:
+    detail = fixture_json("set-me06-en.json")
+    detail["cards"] = [
+        {"id": "me06-%3F", "localId": "%3F", "name": "Unown"},
+        {"id": "me06-!", "localId": "!", "name": "Unown"},
+    ]
+    detail["cardCount"]["total"] = 2
+    fake.put("/v2/en/sets/me06", detail)
+    del fake.routes["/v2/es/sets/me06"]
+    for summary in detail["cards"]:
+        payload = card_payload("en", summary, detail["name"])
+        # the fake routes by decoded path: `%253F` arrives as `/cards/me06-%3F`
+        fake.put(f"/v2/en/cards/{summary['id']}", payload)
+    result = run(engine, fake)
+    assert result.created == 4  # 2 cards x (normal, reverse)
+    assert "/v2/en/cards/me06-%253F" in fake.requests
+    assert "/v2/en/cards/me06-%21" in fake.requests
+    with engine.connect() as conn:
+        ids = set(conn.execute(text("SELECT external_id FROM external_id_mapping")).scalars())
+    assert {"card:me06-%3F:en:normal", "card:me06-!:en:reverse"} <= ids

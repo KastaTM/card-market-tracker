@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from card_market_tracker.infrastructure.sources.tcgdex.contract import (
     EmptyResult,
     InvalidPayload,
+    id_path_segment,
     parse_card,
     parse_set,
     parse_set_list,
@@ -152,7 +154,10 @@ def test_bad_release_date_is_invalid_payload(release: str) -> None:
         parse_set(payload)
 
 
-@pytest.mark.parametrize("bad_id", ["..", ".", "me06/x", "me06%2F", "é01"])
+@pytest.mark.parametrize(
+    "bad_id",
+    ["..", ".", "me06/x", "me06%2F", "é01", "%2E%2E", "a%3Ab", "a%20b", "%", "exu-?", "a%252F"],
+)
 def test_id_that_could_change_a_url_path_is_invalid_payload(bad_id: str) -> None:
     payload = fixture("card-me06-001-en.json").decode().replace('"me06-001"', f'"{bad_id}"', 1)
     with pytest.raises(InvalidPayload):
@@ -168,3 +173,24 @@ def test_violation_message_carries_no_input_values() -> None:
     message = str(error.value)
     assert "SENSITIVE-VALUE" not in message
     assert "0.cardCount.total: int_type" in message
+
+
+@pytest.mark.parametrize(("raw", "segment"), [("exu-!", "exu-%21"), ("exu-%3F", "exu-%253F")])
+def test_unown_ids_are_accepted_and_encoded(raw: str, segment: str) -> None:
+    payload = fixture("card-me06-001-en.json").decode().replace('"me06-001"', f'"{raw}"', 1)
+    assert parse_card(payload).id == raw
+    assert id_path_segment(raw) == segment
+
+
+def test_set_with_empty_cards_is_allowed_when_asked() -> None:
+    payload = fixture("set-me06-es.json").decode()
+    detail = json.loads(payload)
+    detail["cards"] = []
+    assert parse_set(json.dumps(detail), allow_empty=True).cards == []
+
+
+def test_serie_id_follows_the_id_rule() -> None:
+    detail = json.loads(fixture("set-me06-en.json"))
+    detail["serie"]["id"] = "me/../x"
+    with pytest.raises(InvalidPayload):
+        parse_set(json.dumps(detail))
