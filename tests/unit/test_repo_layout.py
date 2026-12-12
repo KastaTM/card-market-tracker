@@ -165,3 +165,43 @@ def test_threat_model_cited_tests_exist() -> None:
         for name in re.findall(r"^def (test_[a-z0-9_]+)", path.read_text(encoding="utf-8"), re.M)
     }
     assert cited <= defined, sorted(cited - defined)
+
+
+# P02 AC-04 / AC-05: the two P2 ADRs exist and fix every point the contract lists.
+P2_ADR_POINTS = {
+    "0005-adapter-architecture.md": (
+        "Adapter interface",
+        "Run lifecycle",
+        "ErrorCategory",
+        "HEALTHY",
+        "DEGRADED",
+        "FAILED",
+        "DISABLED",
+        "Retry-After",
+        "jitter",
+        "Budgets",
+        "BUDGET_EXCEEDED",
+        "EMPTY_RESULT",
+        "Isolation",
+        "Persisted",
+        "Not persisted",
+    ),
+    "0006-scheduling.md": (
+        "APScheduler",
+        "cron",
+        "plain in-process loop",
+        "Single writer",
+        "jitter",
+        "Global concurrency limit",
+        "Missed runs",
+        "Graceful shutdown",
+        "dependency",
+    ),
+}
+
+
+@pytest.mark.parametrize(("name", "points"), sorted(P2_ADR_POINTS.items()))
+def test_p2_adrs_cover_contract_points(name: str, points: tuple[str, ...]) -> None:
+    text = _read(f"docs/adr/{name}")
+    missing = [point for point in points if point not in text]
+    assert not missing, (name, missing)
