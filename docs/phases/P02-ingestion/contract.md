@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01) |
+| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01; PSC-07 amendment approved the same day) |
 | Drafted | 2026-12-12 by Orchestrator |
 | Source | `docs/context.md` §12 (P2 row), §6.2, §6.6, §6.7, §8, §10, §13, §15 (Q1, Q5); P01 decision and retro |
 | Baseline (git blobs on `main` `5be11af`) | `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `e4ae68ed9792e847c5b0f247355e84dd3a03a74a7e8ea993416f941425acf184` (`git show HEAD:<path> \| sha256sum`) |
@@ -32,7 +32,7 @@ Every source runs through one isolated, health-tracked, polite adapter framework
 - A metrics exporter, Prometheus or dashboards (PSC-06 closes TD-004 with a log event only).
 - FastAPI, `/health` and `/readiness` endpoints (the service has no HTTP surface in P2).
 - Deployment to the Pi, backups running on the Pi, TD-006, TD-011 (P3).
-- Any change to `docs/context.md`. Any `AGENTS.md` change other than the PSC-04 diff below.
+- Any change to `docs/context.md`. Any `AGENTS.md` change other than the PSC-04 and PSC-07 diffs below.
 
 ## Dependencies
 - P01 PHASE CLOSED 2026-12-12, tag `phase-01` (met).
