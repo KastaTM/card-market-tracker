@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import io
 import json
 import re
+import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +163,51 @@ def test_lane_policy_fails_on_malformed_response() -> None:
     assert "unexpected GitHub API response" in verdict.reason
 
 
+def test_lane_policy_fails_on_head_sha_mismatch() -> None:
+    pull = _pull("lane:A", lane_policy.REVIEWED_LABEL)
+    fake = FakeGitHub(pull, [_comment("2026-12-12T09:30:00Z")])
+    pull["head"]["sha"] = "1" * 40
+    fake.head = {**fake.head, "sha": "2" * 40}
+
+    def get_json(path: str) -> Any:
+        return fake.head if "/commits/" in path else fake(path)
+
+    verdict = lane_policy.check(REPO, 35, get_json)
+    assert not verdict.ok
+    assert "head commit does not match" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", Message(), None),
+        urllib.error.URLError("timed out"),
+        http.client.RemoteDisconnected("closed"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte"),
+    ],
+)
+def test_lane_policy_fails_on_api_error(
+    error: Exception, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def get_json(path: str) -> Any:
+        raise error
+
+    env = {"GITHUB_TOKEN": "test-token", "GITHUB_REPOSITORY": REPO, "PR_NUMBER": "35"}
+    assert lane_policy.main(env=env, get_json=get_json) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("lane-policy: FAIL — GitHub API error")
+
+
+def test_github_get_json_never_follows_redirects() -> None:
+    handler = lane_policy._NoRedirect()
+    request = urllib.request.Request("https://api.github.com/x")
+    assert (
+        handler.redirect_request(request, None, 301, "Moved", Message(), "https://evil.test/")
+        is None
+    )
+
+
 def test_main_prints_one_line_and_exit_code(capsys: pytest.CaptureFixture[str]) -> None:
     env = {"GITHUB_TOKEN": "test-token", "GITHUB_REPOSITORY": REPO, "PR_NUMBER": "35"}
     fail = lane_policy.main(env=env, get_json=FakeGitHub(_pull("lane:A"), []))
@@ -178,13 +227,13 @@ def test_main_fails_without_environment(capsys: pytest.CaptureFixture[str]) -> N
 def test_github_get_json_sends_token_and_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 
-    def fake_urlopen(request: Any, timeout: float) -> io.BytesIO:
+    def fake_open(opener: Any, request: Any, timeout: float) -> io.BytesIO:
         seen["url"] = request.full_url
         seen["auth"] = request.get_header("Authorization")
         seen["timeout"] = timeout
         return io.BytesIO(b'{"ok": true}')
 
-    monkeypatch.setattr(lane_policy.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake_open)
     get_json = lane_policy.github_get_json("test-token", "https://api.github.com")
     assert get_json("/repos/x/y/pulls/1") == {"ok": True}
     assert seen == {

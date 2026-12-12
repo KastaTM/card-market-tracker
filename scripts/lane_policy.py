@@ -16,10 +16,10 @@ Prints one line and exits 0 (pass) or 1 (fail, including any API error).
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -134,11 +134,20 @@ def check(repo: str, number: int, get_json: GetJson) -> Verdict:
         return evaluate(pull, comments, head_commit)
     except ResponseError as exc:
         return Verdict(False, f"unexpected GitHub API response: {exc}")
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:  # URLError, JSON, UTF-8
         return Verdict(False, f"GitHub API error: {exc}")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would resend the Authorization header to the new host."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def github_get_json(token: str, api_url: str = API_URL) -> GetJson:
+    opener = urllib.request.build_opener(_NoRedirect)
+
     def get_json(path: str) -> Any:
         request = urllib.request.Request(
             api_url.rstrip("/") + path,
@@ -149,7 +158,7 @@ def github_get_json(token: str, api_url: str = API_URL) -> GetJson:
                 "User-Agent": "cmt-lane-policy",
             },
         )
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+        with opener.open(request, timeout=TIMEOUT_S) as response:
             return json.loads(response.read().decode("utf-8"))
 
     return get_json
