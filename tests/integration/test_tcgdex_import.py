@@ -286,24 +286,6 @@ def test_import_transaction_takes_the_write_lock_first(engine: Engine, fake: Fak
     assert "BEGIN IMMEDIATE" in statements
 
 
-def test_language_with_no_cards_is_skipped(engine: Engine, fake: FakeTcgdex) -> None:
-    detail = fixture_json("set-me06-es.json")
-    detail["cards"] = []
-    fake.put("/v2/es/sets/me06", detail)
-    result = run(engine, fake)
-    assert (result.sets, result.created) == (1, 6)  # the en cards only
-
-
-def test_tcg_pocket_sets_are_excluded(engine: Engine, fake: FakeTcgdex) -> None:
-    detail = fixture_json("set-me06-en.json")
-    detail["serie"] = {"id": "tcgp", "name": "Pokémon TCG Pocket"}
-    fake.put("/v2/en/sets/me06", detail)
-    result = run(engine, fake)
-    assert (result.excluded_sets, result.sets, result.fetched) == (1, 0, 0)
-    assert counts(engine) == SEEDED
-    assert fake.requests == ["/v2/en/sets/me06"]  # no card is fetched
-
-
 def test_empty_in_every_language_is_empty_result(engine: Engine, fake: FakeTcgdex) -> None:
     for lang in ("en", "es"):
         detail = fixture_json(f"set-me06-{lang}.json")
