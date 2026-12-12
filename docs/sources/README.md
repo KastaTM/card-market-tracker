@@ -16,3 +16,5 @@ Every data source is registered here before an adapter is built, per [context §
 | [PokemonPriceTracker API](pokemonpricetracker.md) | market | official API (key) | RESTRICTED | DISABLED |
 | [CardTrader marketplace API](cardtrader.md) | marketplace | official API (token) | RESTRICTED | DISABLED |
 | [JustTCG API](justtcg.md) | market | official API (key) | REJECTED | DISABLED |
+| [Scrydex API](scrydex.md) | market | official API (paid) | REJECTED | DISABLED |
+| [PriceCharting API](pricecharting.md) | market | official API (paid) | REJECTED | DISABLED |

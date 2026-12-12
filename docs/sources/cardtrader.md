@@ -7,7 +7,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Type | marketplace |
 | Access method | official API (`https://api.cardtrader.com/api/v2`, bearer token from a user profile) |
 | Terms of service notes | <https://www.cardtrader.com/en/terms> and the API docs <https://www.cardtrader.com/en/docs/api/full/reference>: **HTTP 403** to automated fetches (2026-12-12); not worked around. Facts below come from search-result snippets only. |
-| robots.txt status | Not checked |
+| robots.txt status | `www.` and `api.cardtrader.com/robots.txt`: `User-agent: *`, `Disallow: /uploads/` and `/kaboom` only (checked 2026-12-12). |
 | Rate limit | 200 requests per 10 s across endpoints (search snippet; **not verified**) |
 | Polling interval | n/a until terms are read |
 | Owner module | `observations` (none built) |

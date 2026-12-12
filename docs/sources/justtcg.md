@@ -7,7 +7,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Type | market |
 | Access method | official API (`X-API-Key` header; free key needs an account) |
 | Terms of service notes | <https://justtcg.com/terms> (read 2026-12-12 by research subagent): free tier personal non-commercial with no storage rights; paid tiers allow caching and history for one's own app; no redistribution. |
-| robots.txt status | Not checked (API use) |
+| robots.txt status | `justtcg.com/robots.txt`: `Allow: /`, `Disallow: /api/` (website path); `api.justtcg.com/robots.txt` 403 (checked 2026-12-12). |
 | Rate limit | Free: 1,000 calls/month, 100/day, 10/minute; paid from USD 19/month (homepage summary; pricing page not opened) |
 | Polling interval | n/a |
 | Owner module | `observations` (none built) |

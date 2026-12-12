@@ -9,7 +9,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Terms of service notes | General T&Cs <https://www.cardmarket.com/en/Pokemon/Terms>: **HTTP 403** to automated fetches (2026-12-12); not worked around, clauses **not verified**. News post of 2024-10-28 (<https://news.cardmarket.com/en/FoW/adding-non-singles-and-accessories-to-the-price-guide>): price guide and product catalog made available to all users on the website, now including non-singles. Help page <https://help.cardmarket.com/en/Downloads> (read 2026-12-12): nothing on licence, login or frequency. API closed to new applicants (<https://help.cardmarket.com/en/cardmarket-api>, read 2026-12-12). |
 | robots.txt status | `www.cardmarket.com/robots.txt`: `User-agent: *` `Allow: /`, `Content-Signal: search=yes,ai-train=no,use=reference`, `Disallow: /` for named AI crawlers (2026-12-08). `downloads.s3.cardmarket.com/robots.txt`: 403 (no file served), 2026-12-12. |
 | Rate limit | Unknown. Self-imposed: one conditional GET per file per day (`If-Modified-Since`). |
-| Polling interval | Proposed (OD-10): once a day at ~03:30 UTC (price guide `Last-Modified` 01:44 UTC on 2026-12-12). |
+| Polling interval | n/a until the Owner clears the terms and lifts the no-automatic-download constraint of [`cardmarket-catalog.md`](cardmarket-catalog.md). If cleared, proposed (OD-10): once a day at ~03:30 UTC (price guide `Last-Modified` 01:44 UTC on 2026-12-12). |
 | Owner module | `observations` (none built) |
 | Verdict | RESTRICTED (checked 2026-12-12) |
 | Health status | DISABLED (no adapter) |
@@ -26,6 +26,8 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 
 ## Notes
 - **Why RESTRICTED:** the only candidate with EUR prices for sealed, the primary source, and cheap to poll (3 requests/day); but the T&Cs could not be read, so the right to fetch automatically and to store a history is unknown. The Owner must read the T&Cs in person (or ask Cardmarket); CMT never logs in.
+- **Spike requests (disclosed):** 4 `HEAD` and 3 byte-range reads (≤ 150 KB) on 2026-12-12, no login or key. Whether direct file access is compatible with the 403 on the Data pages is an open point for the Orchestrator (findings).
+- **Updates [`cardmarket-catalog.md`](cardmarket-catalog.md):** the files themselves need no login and are JSON (not gzipped CSV).
 - Sizes on 2026-12-12: price guide 16.0 MB (≈ 65,000 entries, estimated from size), singles list 14.0 MB, non-singles 1.0 MB. Above the current `HttpPolicy.max_response_bytes` (2 MB).
 - Data quirk: `low` can exceed `avg` (e.g. idProduct 271440: low 3600, avg 2103) — low is a current listing, avg a past figure.
 - Sealed names in the sample carry no language (e.g. "Base Set Booster Box"): ES vs EN sealed separation **not verified** (§5.2).

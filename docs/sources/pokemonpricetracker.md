@@ -7,7 +7,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Type | market |
 | Access method | official API (bearer API key; <https://www.pokemonpricetracker.com/api-reference>) |
 | Terms of service notes | <https://www.pokemonpricetracker.com/terms> and <https://www.pokemonpricetracker.com/licensing> (read 2026-12-12 by research subagent): personal non-commercial use allowed; local storage for one's own app allowed; redistribution forbidden on every plan; no specific clause on the Cardmarket-derived data. Whether the free tier's no-revenue rule fits CMT: **not verified**. |
-| robots.txt status | Not checked (API use, no crawling) |
+| robots.txt status | `www.pokemonpricetracker.com/robots.txt`: `User-Agent: *` `Allow: /`, `Disallow: /api/` (checked 2026-12-12). The API path is disallowed for crawlers; keyed API use under the terms is a different use, but the Owner should confirm this reading. |
 | Rate limit | Free: 100 credits/day, 60 requests/minute, 3 days of history; paid from USD 9.99/month (6 months of history). Credits per request **not verified**. |
 | Polling interval | Proposed (OD-10, if chosen): once a day, within 100 credits. |
 | Owner module | `observations` (none built) |

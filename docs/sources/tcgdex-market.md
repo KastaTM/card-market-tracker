@@ -22,7 +22,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | VAT | Not stated |
 | Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z |
 | Storing history allowed | **Not stated** (neither allowed nor forbidden) |
-| Coverage | Singles only, all languages share the Cardmarket product (`idProduct`, e.g. 733794). No sealed. |
+| Coverage | Singles only (EN samples carry Cardmarket `idProduct`, e.g. 733794; whether ES cards carry the same id is **not verified**; JP singles are separate Cardmarket products). No sealed. |
 
 ## Notes
 - **Why RESTRICTED:** keyless, already integrated, EUR, daily; but the prices are Cardmarket's data re-served by a volunteer project with no stated licence or permission to store a history. Same kind of judgement call as OD-03; the Owner can accept the risk explicitly.
