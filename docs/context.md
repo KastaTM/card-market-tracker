@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 2.4 (operating model v2, skills, increment report; AGENTS.md as the shared agent map; minimal starting point) |
-| Date | 2026-11-28 |
+| Version | 2.5 (2.4 + the Executor chains ready increments in one session, PSC-08) |
+| Date | 2026-12-12 |
 | Status | Baseline. The Orchestrator proposes changes; the Owner approves them. |
 | Language | English for repo, code and docs. Conversations may be in Spanish. |
 
@@ -314,7 +314,7 @@ Design goals: **state lives in the repo, not in chats**; **small units of work**
 |---|---|---|---|
 | **Owner** | You | Vision; approval of scope and roadmap changes; Lane A approvals; merges to `main` (Lane B/C merges can be delegated) | — |
 | **Orchestrator** | Claude, in the project's main chat, with read access to GitHub | This file, `ROADMAP.md`, `STATUS.md`, phase contracts, acceptance decisions; **checks the evidence itself** (diff, CI run) | Writes production code in a phase it reviews |
-| **Executor** | A Claude Code session, one per increment (or one per phase if the phase is small) | Implementation, tests, gates, PRs, increment status rows | Edits this file, accepted ADRs or decisions; expands scope; declares `PHASE CLOSED` |
+| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | Implementation, tests, gates, PRs, increment status rows | Edits this file, accepted ADRs or decisions; expands scope; declares `PHASE CLOSED` |
 | **Specialists** | Claude Code subagents in `.claude/agents/` | Narrow tasks delegated by the Executor | Review their own work |
 
 **Specialist roster for the MVP (6 instead of 13).** Fewer roles means less overhead. Recurring know-how such as integrations and discovery becomes *skills*, not roles.
@@ -358,7 +358,7 @@ Orchestrator: Phase Contract + increment plan ──► Owner OK ──► STATU
               → scripts/gates → reviewer subagent → PR with lane label
     CI:       same gates script (+ optional Claude review on the PR)
     Lane A:   Orchestrator review + Owner approval    Lane B/C: merge when green + reviewed
-    STATUS.md row updated · Executor posts an Increment Report (App. F) and STOPS
+    STATUS.md row updated · Executor posts an Increment Report (App. F), then starts the next ready increment or STOPS
   Executor:     Phase Completion Report, generated from evidence (App. B)
   Orchestrator: checks it on GitHub → ACCEPTED | REWORK_REQUIRED (RW-xx) | BLOCKED
   ACCEPTED →    decision.md committed · tag phase-NN · retro · next contract
