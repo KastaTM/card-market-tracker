@@ -103,11 +103,13 @@ def test_tcg_pocket_sets_are_excluded(engine: Engine) -> None:
     routes = Routes({"/v2/en/sets/A1": "set-a1-tcg-pocket-en.json"})
     result = run(engine, routes, "A1")
     assert (result.excluded_sets, result.sets, result.fetched) == (1, 0, 0)
+    for table in ("product", "external_id_mapping", "candidate_product"):
+        assert rows(engine, f"SELECT count(*) FROM {table}") == [(0,)]
     assert rows(engine, "SELECT count(*) FROM card_set WHERE code != 'misc'") == [(0,)]
     assert routes.requests == ["/v2/en/sets/A1"]  # no card, no other language
 
 
-def test_set_missing_in_one_language_is_skipped(engine: Engine) -> None:
+def test_language_with_no_cards_is_skipped(engine: Engine) -> None:
     """Bug: 32 old sets failed with EMPTY_RESULT because TCGdex lists them in `es`
     with no cards (e.g. `basep`: 53 cards in `en`, 0 in `es`).
 
