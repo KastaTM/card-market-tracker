@@ -190,6 +190,8 @@ def test_https_only() -> None:
         (429, ErrorCategory.RATE_LIMITED),
         (503, ErrorCategory.SOURCE_UNAVAILABLE),
         (404, ErrorCategory.SOURCE_UNAVAILABLE),
+        (401, ErrorCategory.ACCESS_BLOCKED),
+        (403, ErrorCategory.ACCESS_BLOCKED),
     ],
 )
 def test_error_status_maps_to_category(status: int, category: ErrorCategory) -> None:

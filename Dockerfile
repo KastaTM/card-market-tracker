@@ -26,6 +26,8 @@ ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     CMT_DATA_DIR=/data
 WORKDIR /app
+# Source budgets and schedules, read relative to WORKDIR (ADR-0006); root-owned, read-only.
+COPY config/ ./config/
 USER 10001:10001
 VOLUME ["/data"]
 HEALTHCHECK --interval=60s --timeout=10s --start-period=10s --retries=3 CMD ["cmt", "healthcheck"]

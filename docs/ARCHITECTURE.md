@@ -12,9 +12,11 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 | `NETWORK_ERROR` | The network failed before a response arrived | Network loss, DNS, timeout |
 | `SOURCE_UNAVAILABLE` | The source answered but cannot serve | API down, 5xx, maintenance, source `DISABLED` |
 | `RATE_LIMITED` | The source refused because of rate limits | 429, quota exhausted |
+| `ACCESS_BLOCKED` | The source refused us access; two runs in a row mark it `DISABLED`, never worked around (§10, [ADR-0005](adr/0005-adapter-architecture.md)) | 401, 403, anti-bot challenge |
 | `INVALID_PAYLOAD` | The response cannot be parsed or fails validation | Invalid JSON, absurd values |
 | `SCHEMA_CHANGED` | The response parses but its shape or semantics changed | HTML/selector change, currency or stock-semantics change |
 | `EMPTY_RESULT` | A parser found zero items where items are expected (a failure, §6.6) | Silent layout change, blocked page |
+| `BUDGET_EXCEEDED` | A run spent its request or time budget and stopped; committed units stay ([ADR-0005](adr/0005-adapter-architecture.md)) | Full resync on a delta budget, slow source |
 | `STORAGE_ERROR` | Local persistence failed | Database locked, disk full |
 | `ALERT_DELIVERY_FAILED` | An alert could not be delivered | Telegram down |
 | `HEALTHCHECK_FAILED` | `cmt healthcheck` found the process unhealthy | Data directory missing or not writable |
@@ -37,6 +39,15 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 - **Outbound HTTP** (`infrastructure/http.py`): one `SourceClient` per source with HTTPS only, TLS verification, timeout, maximum body size, honest User-Agent, minimum interval between requests, and redirects checked against private, loopback and link-local addresses.
 - **Import flow:** for each set, fetch and validate every payload (set detail and each card, `en` then `es`), then apply the whole set in one `BEGIN IMMEDIATE` transaction. A contract or network failure stops the run and writes nothing for that set. Counts per set and per run are logged with the `run_id`; `provider_requests_total`, `provider_errors_total`, `products_processed_total`, `new_products_detected_total` and `adapter_duration_seconds` are updated. The curated sealed import validates every file first, then applies all entries in one transaction.
 
+## Source adapters and health (P02)
+
+Per [ADR-0005](adr/0005-adapter-architecture.md); retries, budgets and the write lock arrive in INC-02-03b, the scheduler in INC-02-07 ([ADR-0006](adr/0006-scheduling.md)).
+
+- **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, and later the schedules. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
+- **Framework** (`infrastructure/sources/framework.py`): a `SourceAdapter` returns a `RunResult` from `run(ctx)`. `Runner.run` gates on health (`DISABLED` → `SKIPPED_DISABLED`, no client built), writes `last_started_at`, calls the adapter inside `try/except`, classifies the outcome (`RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLED`, `ABORTED_SHUTDOWN`), records health in its own transaction and always returns. Zero `items_seen` is `EMPTY_RESULT`. `ctx.unit(name)` contains unit-scoped failures (`INVALID_PAYLOAD`, `SCHEMA_CHANGED`, `EMPTY_RESULT`) under the adapter's `continue` or `stop` policy; every other category ends the run.
+- **Health** (`infrastructure/sources/health.py`, table `source_health`, migration `0004`): states `HEALTHY`, `DEGRADED` (1 failure), `FAILED` (3), `DISABLED` (two `ACCESS_BLOCKED` runs in a row, or the Owner). One success returns `DEGRADED` or `FAILED` to `HEALTHY`; only `cmt sources enable` leaves `DISABLED`. Transitions log `system.SOURCE_DEGRADED`, `system.ADAPTER_FAILING` (at 3, then every 3), `system.SOURCE_RECOVERED`, `system.SOURCE_DISABLED` and `system.SOURCE_ENABLED`, with a `system_event` field; nothing is delivered in P2.
+- **Metrics and logs:** `collector_runs_total{source}`, `collector_failures_total{source, error_category}`, `adapter_duration_seconds{source}`; `SourceClient` keeps counting `provider_requests_total` and `provider_errors_total{category}`. `collector.run.started`, `.completed`, `.failed`, `.aborted` and `.skipped` carry the `run_id` as a field.
+
 ## Persistence
 
 - SQLite per [ADR-0002](adr/0002-sqlite-wal-for-mvp.md): `infrastructure/db/engine.py` applies the PRAGMAs on every connection; writers that read first use `BEGIN IMMEDIATE` (`execution_options(**IMMEDIATE)`).
@@ -51,4 +62,6 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 | `cmt db upgrade` | backs up an existing database, checks it, migrates to head | 0, 1 `STORAGE_ERROR` |
 | `cmt db current` | prints the current revision | 0, 1 |
 | `cmt catalog import --source tcgdex [--set <id>]` | imports sets and singles (`en`, `es`); needs a database at head | 0, 1 with the failure's `error_category` |
+| `cmt sources status` | JSON health per configured source, with the schedule flag as a separate field; needs a database at head | 0, 1 `STORAGE_ERROR`, 2 `CONFIG_ERROR` |
+| `cmt sources enable\|disable <id>` | leaves or enters `DISABLED` (reason `OWNER`); `enable` also clears `next_allowed_at`; logs the system event | 0, 1 `STORAGE_ERROR`, 2 unknown source or `CONFIG_ERROR` |
 | `cmt catalog import --source curated-sealed` | imports the sealed products of `<data dir>/catalog/sealed/*.json` ([contract](data-contracts/catalog-sealed-curated-v1.md)); import the TCGdex sets first | 0, 1 with the failure's `error_category`, 2 with `--set` |
