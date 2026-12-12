@@ -274,6 +274,21 @@ def test_capped_retry_after_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     assert any(r.getMessage() == "collector.retry_after.capped" for r in caplog.records)
 
 
+def test_capped_infinite_retry_after_logs_valid_json() -> None:
+    import io
+    import json
+
+    from card_market_tracker.infrastructure.logging import configure_logging
+
+    stream = io.StringIO()
+    configure_logging("INFO", stream)
+    handler, _ = _sequence(httpx.Response(429, headers={"Retry-After": "9" * 400}))
+    with pytest.raises(SourceRequestError):
+        _budgeted(handler, FakeTime()).get("/x")
+    for line in stream.getvalue().splitlines():
+        json.loads(line, parse_constant=lambda c: pytest.fail(f"non-JSON constant {c}"))
+
+
 def test_deferred_client_makes_no_further_request() -> None:
     handler, seen = _sequence(
         httpx.Response(429, headers={"Retry-After": "3600"}), httpx.Response(200)

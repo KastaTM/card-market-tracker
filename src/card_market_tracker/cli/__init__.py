@@ -345,7 +345,7 @@ def _run_catalog_import(source: str, set_id: str | None, data_dir: Path, path: P
             },
         )
         return EXIT_UNHEALTHY
-    except (sqlite3.Error, SQLAlchemyError) as exc:
+    except (StorageLockError, sqlite3.Error, SQLAlchemyError) as exc:
         log.error(
             "catalog.import.failed",
             extra={

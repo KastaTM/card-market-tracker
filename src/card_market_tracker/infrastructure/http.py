@@ -191,11 +191,11 @@ class SourceClient:
         url = self._http.build_request("GET", path, params=params).url
         deadline = self._clock() + self._policy.deadline_seconds
         for _hop in range(self._policy.max_redirects + 1):
+            if self.request_cap is not None and self.requests_sent >= self.request_cap:
+                raise RequestBudgetSpent(f"request budget of {self.request_cap} spent")
             self._check_public(url)
             self._wait_turn()
             self._check_deadline(deadline, url)
-            if self.request_cap is not None and self.requests_sent >= self.request_cap:
-                raise RequestBudgetSpent(f"request budget of {self.request_cap} spent")
             self.requests_sent += 1
             # Each hop's per-operation timeout never runs past the total deadline.
             remaining = max(0.001, min(self._policy.timeout_seconds, deadline - self._clock()))

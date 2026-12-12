@@ -115,7 +115,10 @@ class BudgetedClient:
         if error.retry_after > cap:  # untrusted header: capped, and the cap is logged
             log.warning(
                 "collector.retry_after.capped",
-                extra={"retry_after_seconds": error.retry_after, "cap_seconds": cap},
+                extra={
+                    "retry_after_seconds": str(error.retry_after),
+                    "cap_seconds": cap,
+                },  # may be inf
             )
         # Clamp before building the timedelta: a huge header must not overflow it.
         self.deferred_until = self._wall_clock() + timedelta(seconds=min(error.retry_after, cap))

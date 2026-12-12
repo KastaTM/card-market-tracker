@@ -159,3 +159,13 @@ def test_read_only_commands_ignore_the_writer_lock(
         assert cli.main(["db", "current"]) == cli.EXIT_OK
     finally:
         holder.communicate("")
+
+
+def test_catalog_import_reports_an_unopenable_lock_file(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise PermissionError("read-only data dir")
+
+    monkeypatch.setattr(write_lock_module, "open", refuse, raising=False)
+    assert cli.main(["catalog", "import", "--source", "tcgdex"]) == cli.EXIT_UNHEALTHY
