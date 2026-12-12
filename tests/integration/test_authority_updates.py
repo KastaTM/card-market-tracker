@@ -23,10 +23,13 @@ from card_market_tracker.catalog.entities import (
     Single,
 )
 from card_market_tracker.catalog.enums import (
+    CandidateReason,
     EntityType,
     Language,
     MatchMethod,
     ProductLifecycle,
+    SealedProductType,
+    SingleVariant,
 )
 from card_market_tracker.catalog.money import Money
 from card_market_tracker.infrastructure.db import engine as db_engine
@@ -50,6 +53,7 @@ from card_market_tracker.normalization.matching import (
     SealedMatchInput,
     SetMatchInput,
     SingleMatchInput,
+    ToCandidate,
 )
 
 T0 = datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC)
@@ -400,7 +404,8 @@ def test_non_authority_never_updates(
 
     assert single_result.applied is Applied.LINKED and single_result.canonical_id == single_id
     assert sealed_result.applied is Applied.LINKED and sealed_result.canonical_id == sealed_id
-    assert exact_result.canonical_id in (single_id, None)
+    assert exact_result.applied is Applied.LINKED and exact_result.canonical_id == single_id
+    assert exact_result.candidate_id is None
     assert get_set(uow, set_id) == set_before
     assert get_single(uow, single_id) == single_before
     assert get_sealed(uow, sealed_id) == sealed_before
@@ -409,20 +414,22 @@ def test_non_authority_never_updates(
     assert get_sealed(uow, sealed_id).updated_at == T0
 
 
-def test_authority_for_other_language_never_updates(
+def test_ja_tcgdex_record_becomes_candidate_and_changes_nothing(
     uow: SqlUnitOfWork, service: CatalogService, clock: Clock
 ) -> None:
-    """`tcgdex` covers SINGLE only for en/es; a `ja` record must not update anything."""
     single_id = new_single(uow, service)
     add_mapping(uow, "tcgdex", "card:ja", EntityType.PRODUCT, single_id)
     before = get_single(uow, single_id)
     clock.now = T2
-    apply_product(
+    result = apply_product(
         uow,
         service,
         single(external_id="card:ja", language=("ja",)),
         SingleAttributes(name="Hijacked", rarity="Secret"),
     )
+    assert result.applied is Applied.CANDIDATE and result.canonical_id is None
+    assert isinstance(result.outcome, ToCandidate)
+    assert result.outcome.reason is CandidateReason.UNSUPPORTED_VALUE
     assert get_single(uow, single_id) == before
 
 
@@ -545,3 +552,44 @@ def test_apply_set_update_attributes_false_still_creates(
     assert result.applied is Applied.CREATED and result.canonical_id is not None
     created = get_set(uow, result.canonical_id)
     assert created.name == "Mega Evolution 6" and created.updated_at == T0
+
+
+# -- repository guard -------------------------------------------------------------------------
+
+
+def test_update_attributes_refuses_key_change(uow: SqlUnitOfWork, service: CatalogService) -> None:
+    set_id = new_set(uow, service)
+    single_id = apply_product(uow, service, single(), SINGLE_V1).canonical_id
+    sealed_id = apply_product(uow, service, sealed(), SEALED_V1).canonical_id
+    assert single_id is not None and sealed_id is not None
+    stored_set = get_set(uow, set_id)
+    stored_single = get_single(uow, single_id)
+    stored_sealed = get_sealed(uow, sealed_id)
+
+    bad_sets = [
+        replace(stored_set, code="other"),
+        replace(stored_set, first_seen_source="retailer-x"),
+    ]
+    bad_products: list[Single | SealedProduct] = [
+        replace(stored_single, printed_number="999"),
+        replace(stored_single, variant=SingleVariant.REVERSE_HOLO),
+        replace(stored_single, lifecycle=ProductLifecycle.DISCONTINUED),
+        replace(stored_sealed, edition="other"),
+        replace(stored_sealed, product_type=SealedProductType.BOOSTER_BOX),
+        replace(stored_sealed, exclusivity="pokemon-center"),
+        replace(stored_sealed, lifecycle=ProductLifecycle.DISCONTINUED),
+    ]
+    for bad_set in bad_sets:
+        with pytest.raises(ValueError), uow.transaction() as repos:
+            repos.sets.update_attributes(bad_set)
+    for bad_product in bad_products:
+        with pytest.raises(ValueError), uow.transaction() as repos:
+            repos.products.update_attributes(bad_product)
+    with pytest.raises(ValueError), uow.transaction() as repos:
+        repos.sets.update_attributes(replace(stored_set, id=9999))
+    with pytest.raises(ValueError), uow.transaction() as repos:
+        repos.products.update_attributes(replace(stored_single, id=9999))
+
+    assert get_set(uow, set_id) == stored_set
+    assert get_single(uow, single_id) == stored_single
+    assert get_sealed(uow, sealed_id) == stored_sealed

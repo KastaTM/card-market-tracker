@@ -269,15 +269,16 @@ def test_server_error_is_retried_with_backoff(
     assert json.loads(capsys.readouterr().out)["created"] == 6
 
 
-def test_sigint_aborts_the_run_and_restores_the_handler(
-    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_signal_aborts_the_run_and_restores_the_handler(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture, number: signal.Signals
 ) -> None:
-    before = signal.getsignal(signal.SIGINT)
+    before = signal.getsignal(number)
 
     def interrupt(requested: str) -> None:
         if requested.startswith("/v2/en/cards/"):
             fake.on_request = lambda _path: None
-            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(number)
 
     fake.on_request = interrupt
     caplog.set_level(logging.INFO)
@@ -287,7 +288,43 @@ def test_sigint_aborts_the_run_and_restores_the_handler(
     assert failed["outcome"] == "ABORTED_SHUTDOWN"
     assert query(data_dir, "SELECT count(*) FROM product")[0][0] == 0
     assert health(data_dir).last_finished_at is not None
-    assert signal.getsignal(signal.SIGINT) is before
+    assert signal.getsignal(number) is before
+
+
+def test_failed_set_logs_its_id_and_the_cause(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    card_path = next(p for p in fake.routes if p.startswith("/v2/es/cards/"))
+    fake.put(card_path, {**fake.payload(card_path), "variants": {"normal": "UNTRUSTED-INPUT"}})
+    caplog.set_level(logging.INFO)
+    assert cli.main(IMPORT) == cli.EXIT_UNHEALTHY
+    (failed,) = events(caplog, "catalog.import.failed")
+    assert (failed["error_category"], failed["set_id"]) == ("INVALID_PAYLOAD", "me06")
+    assert failed["error"] not in ("", "me06")  # the contract error, not the unit name
+    assert "UNTRUSTED-INPUT" not in failed["error"]
+    assert capsys.readouterr().out == ""
+    assert health(data_dir).last_failure_category == "INVALID_PAYLOAD"
+
+
+def test_es_only_set_takes_the_en_name_once_en_appears(
+    data_dir: Path, fake: FakeTcgdex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Owner rule (2026-12-12): the first language present in a run, `en` else `es`,
+    names the set."""
+    en_detail = fake.payload("/v2/en/sets/me06")
+    del fake.routes["/v2/en/sets/me06"]
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    es_name = fake.payload("/v2/es/sets/me06")["name"]
+    assert query(data_dir, "SELECT name FROM card_set WHERE code = 'me06'") == [(es_name,)]
+
+    fake.put("/v2/en/sets/me06", en_detail)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    assert query(data_dir, "SELECT name FROM card_set WHERE code = 'me06'") == [
+        (en_detail["name"],)
+    ]
 
 
 def test_rerun_keeps_the_first_language_set_name_and_updates_renamed_cards(
@@ -326,18 +363,19 @@ def test_migration_0005_backfills_and_downgrades(tmp_path: Path) -> None:
                     " '2026-12-01T00:00:00.000000Z', 'tcgdex' FROM game WHERE code = 'pokemon'"
                 )
             )
+            conn.execute(
+                text(
+                    "INSERT INTO product (kind, set_id, language, name, first_seen_at,"
+                    " first_seen_source, number, printed_number, variant) SELECT 'SINGLE', id,"
+                    " 'en', 'Card', '2026-12-02T00:00:00.000000Z', 'tcgdex', '1', '001',"
+                    " 'NORMAL' FROM card_set WHERE code = 'me06'"
+                )
+            )
         migrate.upgrade(engine)
         with engine.connect() as conn:
-            rows = conn.execute(
-                text("SELECT updated_at = first_seen_at FROM card_set WHERE code = 'me06'")
-            ).all()
-            assert rows == [(1,)]
-            assert (
-                conn.execute(
-                    text("SELECT count(*) FROM card_set WHERE updated_at IS NULL")
-                ).scalar_one()
-                == 0
-            )
+            for table in ("card_set", "product"):
+                rows = conn.execute(text(f"SELECT updated_at = first_seen_at FROM {table}")).all()
+                assert rows and all(row == (1,) for row in rows), table
         migrate.downgrade(engine, "0004")
         with engine.connect() as conn:
             for table in ("card_set", "product"):

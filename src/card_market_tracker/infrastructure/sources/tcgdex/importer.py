@@ -135,8 +135,8 @@ class TcgdexImporter:
         status = "failed"
         try:
             for current in [set_id] if set_id else self._set_ids():
-                check_stop()
                 with unit(current):
+                    check_stop()  # inside the unit: a stop names the set it prevented
                     counts = self._store(self._fetch(current))
                     totals.add(counts)
                     log.info(

@@ -7,7 +7,8 @@ the run's budgets and retries, records health and metrics, and never raises.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import cast
 
@@ -50,16 +51,23 @@ class TcgdexAdapter:
             ctx.client, cast(UnitOfWork, ctx.uow), self._service, languages=self._languages
         )
 
-        def unit(name: str) -> AbstractContextManager[None]:
+        @contextmanager
+        def unit(name: str) -> Iterator[None]:
             self.current_set = name
-            return ctx.unit(name)
+            with ctx.unit(name):
+                try:
+                    yield
+                except Exception as error:  # the cause, before the framework wraps it
+                    self.error = error
+                    raise
 
         try:
             self.counts = importer.run(
                 self._set_id, unit=unit, check_stop=ctx.check_stop, record_duration=False
             )
-        except BaseException as error:
-            self.error = error
+        except Exception as error:
+            if self.error is None:  # e.g. the set list, outside any unit
+                self.error = error
             raise
         counts = self.counts
         return RunResult(
