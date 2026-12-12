@@ -1,0 +1,130 @@
+# P02 — Ingestion framework + first market source · Increment briefs
+
+Contract: `docs/phases/P02-ingestion/contract.md`. Template: context Appendix E.
+Every increment: test-first; `reviewer` before the PR (plus `sec` and `arq` where the brief says so); exactly one `lane:` label; Increment Report (Appendix F) as PR body; STATUS row updated in the same PR; stop, do not merge. From O-1 on, a `lane:A` PR merges only after the Orchestrator review comment and the `orchestrator:reviewed` label.
+
+---
+
+## INC-02-01
+
+```
+INC-02-01 — lane-policy check, gates-report, PSC-04 text     Lane: A (CI, agent tooling)
+Covers: AC-01, AC-02      Depends on: —
+```
+**Change:**
+- `scripts/lane_policy.py`: reads the PR's labels, comments and head commit through the GitHub REST API (`GITHUB_TOKEN`); fails on zero or more than one `lane:` label; for `lane:A`, requires the label `orchestrator:reviewed` and a comment whose body starts with `Orchestrator review:`, created after the head commit's committer date. Exit code and a one-line reason.
+- New workflow job `lane-policy` on `pull_request` (`opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`): `permissions: {contents: read, pull-requests: read}`; SHA-pinned actions only; no third-party action beyond `actions/checkout`.
+- `gates-report`: after `scripts/gates.py`, the `gates` job creates a check-run named `gates-report` on the head SHA whose output summary is `gates.md` and whose text is `gates.json`. `checks: write` for that job only.
+- `AGENTS.md`: apply the PSC-04 diff from the contract verbatim.
+- Repo skills: `cmt-phase-review` (post the `Orchestrator review:` comment, then add the label), `cmt-phase-report` (`Addendum — RW-xx` mode), `cmt-gates` (read `gates-report` from the check-runs API when no local `gates.json`). Rerun their evals.
+- Ask the Owner before creating the label `orchestrator:reviewed` with `gh label create`.
+- After merge: ask the Owner to run O-1.
+
+**Tests:** `tests/tooling/test_lane_policy.py` with recorded API responses: `test_lane_policy_requires_one_lane_label`, `test_lane_policy_lane_a_requires_review_after_head`, `test_lane_policy_ignores_review_before_head`, `test_lane_policy_lane_bc_need_no_review`, plus a missing-label case. The PR's own `lane-policy` run is the live evidence: red before the Orchestrator review, green after.
+**Review:** `reviewer` + `sec` (`.github/`, agent tooling).
+**Out of scope:** any other `AGENTS.md` or `context.md` change; GitHub App or third-party actions; auto-merge.
+**Done when:** gates PASS and `lane-policy` green on head SHA · `reviewer` + `sec` OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## O-1 (Owner action, not an Executor increment)
+
+After INC-02-01 merges, the Owner adds `lane-policy` to the required status checks of `main` (strict stays on). The next Lane A report pastes `gh api repos/KastaTM/card-market-tracker/branches/main/protection` as AC-01 evidence.
+
+---
+
+## SPIKE-02-01
+
+```
+SPIKE-02-01 — Market-price source assessment + cadence (Q1, Q5)     Lane: C (docs only)
+Covers: AC-03      Depends on: —      Timebox: 3 h
+```
+**Question:** which legitimate sources give EUR market reference prices for singles and sealed, with terms that allow storing the history, and what cadence fits each P2 source on the Pi?
+**Change:** one `docs/sources/<id>.md` per candidate from TEMPLATE, plus: price types offered (§5.5), currency, VAT, update frequency, storage/history terms, verdict with date checked. Reassess for **prices** the sources already assessed for the catalog (TCGdex, pokemontcg.io, Cardmarket); add any other EU candidate found. `docs/phases/P02-ingestion/spike-02-01-findings.md`: coverage matrix (singles / sealed × price type × EUR), options for OD-07, cadence proposal per P2 source (TCGdex catalog resync, the market candidates) with requests per day and run time on the Pi, for OD-10.
+**Tests:** none (docs). Gates still run.
+**Out of scope:** code; any login, API-key request or sign-up; bypassing anti-bot pages or access controls (record them as found); deciding OD-07 or OD-10.
+**Done when:** gates PASS · Orchestrator review comment · STATUS updated.
+
+---
+
+## INC-02-02
+
+```
+INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling     Lane: A (ADRs)
+Covers: AC-04, AC-05      Depends on: SPIKE-02-01
+```
+**Change:** `docs/adr/0005-adapter-architecture.md` and `docs/adr/0006-scheduling.md` from the template with every field and the points listed in AC-04 and AC-05. ADR-0006 names any dependency it needs (licence, ARM64 wheels, maintenance) and the dependency-free alternative. Both `Proposed`; the Executor sets `Accepted` in the same PR only after the Owner says so on the PR (OD-08, OD-09).
+**Tests:** `test_adr_fields` covers both files.
+**Review:** `reviewer` + `arq`.
+**Out of scope:** code; snapshot strategy (P3); alert delivery (P6).
+**Done when:** gates PASS · `reviewer` + `arq` OK · STATUS updated · Orchestrator review comment · Owner approval (OD-08, OD-09).
+
+---
+
+## INC-02-03
+
+```
+INC-02-03 — Adapter framework and source health     Lane: A (schema, network behaviour)
+Covers: AC-06, AC-07, AC-12 (part)      Depends on: INC-02-02, OD-08
+```
+**Change:** per ADR-0005: the adapter interface and runner in `infrastructure/sources/`; retry with backoff, bounded jitter and `Retry-After`; request and time budgets; zero-items rule; isolation. A reversible migration for source health (state, consecutive failures, last success, last failure category, timestamps) and its model; transitions per ADR-0005; system-health events (`ADAPTER_FAILING`, `SOURCE_DEGRADED`) as structured log events in the system family; the five collector metrics; `cmt sources status` (JSON). ARCHITECTURE section; threat-model "External responses" row.
+**Tests:** the AC-06 and AC-07 test names, with fake adapters and a fixed clock and seed; migration round-trip. Health-transition tests written by `qa`.
+**Review:** `reviewer` + `arq` (migration) + `sec` (network behaviour).
+**Out of scope:** porting TCGdex (INC-02-04); the scheduler (INC-02-07); alert delivery.
+**Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-04
+
+```
+INC-02-04 — TCGdex on the framework + authority updates     Lane: A (identity/matching rules)
+Covers: AC-08, AC-12 (part)      Depends on: INC-02-03
+```
+**Change:** the TCGdex catalog import becomes an adapter on the framework (backoff, budgets, health); CLI behaviour and P01 tests unchanged. `CatalogService` applies authority updates per ADR-0004 (TD-009): name, rarity, release date, MSRP from the entity's authority source only; `updated_at` only on a real change. Close TD-009 and TD-010 in `TECHNICAL_DEBT.md`.
+**Tests:** every P01 catalog test unchanged and green; `test_authority_updates_non_key_attributes`, `test_non_authority_never_updates`, `test_updated_at_only_on_real_change` (written by `qa`).
+**Review:** `reviewer` + `arq`.
+**Out of scope:** changing natural keys or match methods (would need an ADR-0004 change); the curated sealed import beyond what the authority rule needs; scheduling.
+**Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-05
+
+```
+INC-02-05 — Market data contract v1     Lane: A (new data contract)
+Covers: AC-09      Depends on: INC-02-03, OD-07
+```
+**Change:** `docs/data-contracts/market-<id>-v1.md` from TEMPLATE, registered in the README; Pydantic ingestion models for the OD-07 source (`Decimal` prices, ISO-4217 currency, §5.5 price type, VAT flag from the source doc); fixtures in `tests/fixtures/market/<id>/` (normal, missing field, malformed, empty, pagination if any, non-EUR currency, absurd price), small and sanitized.
+**Tests:** `tests/contract/test_market_<id>_contract.py`; `test_price_is_decimal_with_currency`.
+**Review:** `reviewer` + `arq`.
+**Out of scope:** the HTTP client and CLI (INC-02-06); anomaly flagging (P3).
+**Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-06
+
+```
+INC-02-06 — Market adapter and cmt market fetch     Lane: A (mapping, network client)
+Covers: AC-10, AC-12 (part)      Depends on: INC-02-05
+```
+**Change:** the market adapter on the framework, using the existing HTTP client limits; mapping of market products to canonical products through `external_id_mapping` and ADR-0004 (unmatched → candidate queue); normalization into observation domain objects in `observations/` (not persisted); `cmt market fetch --source <id> [--set <code>]` with counts in the log. Source document updated. One live fetch of one set, summary in the report.
+**Tests:** the AC-10 test names; mapping and normalization tests written by `qa`; no network in tests.
+**Review:** `reviewer` + `arq` (mapping) + `sec` (client).
+**Out of scope:** storing observations or history (P3); the market schedule (ships disabled in INC-02-07); retail sources.
+**Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-07
+
+```
+INC-02-07 — Scheduler cmt run + container entry point     Lane: A (Docker, CI, dependency if any)
+Covers: AC-11, AC-12 (part)      Depends on: INC-02-04, OD-09, OD-10
+```
+**Change:** `cmt run` per ADR-0006: schedules from config with per-source interval and bounded jitter, global concurrency limit, serialized writes, clean SIGTERM, `DISABLED` schedules skipped; the TCGdex resync at the OD-10 cadence; the market schedule present but `DISABLED`. `Dockerfile` `CMD` becomes `cmt run` (closes TD-005); the CI arm64 smoke starts it and checks `cmt healthcheck`. If PSC-06 is approved: a `metrics_snapshot` log event every 15 minutes (closes TD-004). Final ARCHITECTURE, threat-model and TECHNICAL_DEBT updates (AC-12).
+**Tests:** the AC-11 test names (fake clock; `cmt run` SIGTERM as a subprocess); compose policy test still green.
+**Review:** `reviewer` + `sec` (container, CI).
+**Out of scope:** Pi deployment and log rotation (P3, TD-006); enabling the market schedule; alert delivery.
+**Done when:** gates PASS incl. arm64 smoke on head SHA · reviews OK · STATUS updated · Orchestrator review comment · Owner approval → Executor prepares `report.md` (Appendix B).
