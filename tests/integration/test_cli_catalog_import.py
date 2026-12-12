@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -116,3 +117,36 @@ def test_cli_catalog_import_invalid_payload_subprocess(tmp_path: Path) -> None:
     assert "UNTRUSTED-INPUT" not in result.stderr
     assert any(r["event"] == "catalog.import.stopped" for r in logs)
     assert result.stdout == ""
+
+
+CURATED = Path(__file__).resolve().parents[2] / "data" / "catalog" / "sealed"
+
+
+def _sealed(data_dir: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    cli = ["-m", "card_market_tracker.cli", "catalog", "import", "--source", "curated-sealed"]
+    return _run([*cli, *extra], data_dir)
+
+
+def test_cli_curated_sealed_import_subprocess(tmp_path: Path) -> None:
+    assert _run(["-m", "card_market_tracker.cli", "db", "upgrade"], tmp_path).returncode == 0
+    shutil.copytree(CURATED, tmp_path / "catalog" / "sealed")
+    result = _sealed(tmp_path)
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    # No TCGdex sets in this database: every entry waits as a SET_NOT_FOUND candidate.
+    assert (summary["source"], summary["created"]) == ("curated-sealed", 0)
+    assert summary["candidates"] == summary["fetched"] >= 10
+
+
+def test_cli_curated_sealed_without_files_fails(tmp_path: Path) -> None:
+    assert _run(["-m", "card_market_tracker.cli", "db", "upgrade"], tmp_path).returncode == 0
+    result = _sealed(tmp_path)
+    assert result.returncode == 1
+    failure = json.loads(result.stderr.splitlines()[-1])
+    assert failure["error_category"] == "EMPTY_RESULT"
+
+
+def test_cli_curated_sealed_rejects_set_option(tmp_path: Path) -> None:
+    result = _sealed(tmp_path, "--set", "me01")
+    assert result.returncode == 2
+    assert "--set applies only to --source tcgdex" in result.stderr

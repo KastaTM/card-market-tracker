@@ -22,3 +22,16 @@ def test_tcgdex_authority_matches_its_source_file() -> None:
     assert CATALOG_AUTHORITIES.languages(AuthorityScope.SINGLE) == {Language.EN, Language.ES}
     assert not CATALOG_AUTHORITIES.covers("tcgdex", AuthorityScope.SINGLE, Language.JA)
     assert not CATALOG_AUTHORITIES.covers("tcgdex", AuthorityScope.SEALED)
+
+
+def test_curated_sealed_authority_matches_its_source_file() -> None:
+    text = (SOURCES / "curated-sealed.md").read_text(encoding="utf-8")
+    line = next(
+        ln for ln in text.splitlines() if ln.startswith("- **Catalog authority (ADR-0004):**")
+    )
+    assert re.search(r"`SEALED` in `en`, `es`\.", line)
+    assert CATALOG_AUTHORITIES.languages(AuthorityScope.SEALED) == {Language.EN, Language.ES}
+    assert CATALOG_AUTHORITIES.covers("curated-sealed", AuthorityScope.SEALED, Language.ES)
+    assert not CATALOG_AUTHORITIES.covers("curated-sealed", AuthorityScope.SEALED, Language.JA)
+    assert not CATALOG_AUTHORITIES.covers("curated-sealed", AuthorityScope.SINGLE)
+    assert not CATALOG_AUTHORITIES.covers("curated-sealed", AuthorityScope.SET)

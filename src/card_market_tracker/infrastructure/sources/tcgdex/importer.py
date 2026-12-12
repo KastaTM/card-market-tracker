@@ -16,7 +16,11 @@ from dataclasses import asdict, dataclass, field
 from card_market_tracker.catalog.repositories import UnitOfWork
 from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
-from card_market_tracker.infrastructure.metrics import CATALOG, Counter, Histogram
+from card_market_tracker.infrastructure.metrics import CATALOG, Histogram
+from card_market_tracker.infrastructure.sources.catalog_import import (
+    CatalogImportError,
+    catalog_counter,
+)
 from card_market_tracker.infrastructure.sources.tcgdex.contract import (
     Card,
     EmptyResult,
@@ -58,13 +62,6 @@ def tcgdex_policy(user_agent: str) -> HttpPolicy:
     )
 
 
-class CatalogImportError(Exception):
-    def __init__(self, category: ErrorCategory, message: str, *, set_id: str | None = None):
-        super().__init__(message)
-        self.category = category
-        self.set_id = set_id
-
-
 @dataclass
 class ImportCounts:
     sets: int = 0
@@ -88,13 +85,6 @@ class _SetBatch:
     cards: list[tuple[TcgdexLanguage, Card]] = field(default_factory=list)
     skipped_cards: int = 0
     excluded: bool = False
-
-
-def _counter(name: str) -> Counter:
-    metric = CATALOG[name]
-    if not isinstance(metric, Counter):
-        raise TypeError(name)
-    return metric
 
 
 class TcgdexImporter:
@@ -245,8 +235,8 @@ class TcgdexImporter:
         if batch.excluded:
             return ImportCounts(excluded_sets=1)
         counts = ImportCounts(sets=1, skipped_cards=batch.skipped_cards)
-        processed = _counter("products_processed_total")
-        detected = _counter("new_products_detected_total")
+        processed = catalog_counter("products_processed_total")
+        detected = catalog_counter("new_products_detected_total")
         try:
             with self._uow.transaction() as repos:
                 for language, detail in batch.details.items():

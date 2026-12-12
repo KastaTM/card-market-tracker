@@ -1,0 +1,221 @@
+{
+  "contract": "catalog-sealed-curated/v1",
+  "products": [
+    {
+      "id": "me01-etb-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "ELITE_TRAINER_BOX",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution Elite Trainer Box",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me01-etb-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "ELITE_TRAINER_BOX",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Caja de Entrenador Élite de Megaevolución de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me01-booster-bundle-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "BOOSTER_BUNDLE",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution Booster Bundle",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me01-booster-bundle-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "BOOSTER_BUNDLE",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Lote de sobres de mejora de Megaevolución de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me01-booster-display-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "BOOSTER_BOX",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution Booster Display",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me01-booster-display-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me01"
+      },
+      "product_type": "BOOSTER_BOX",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Expositor de sobres de mejora de Megaevolución de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/mega-evolution/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-etb-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "ELITE_TRAINER_BOX",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution—Phantasmal Flames Elite Trainer Box",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-etb-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "ELITE_TRAINER_BOX",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Caja de Entrenador Élite de Megaevolución-Fuegos Fantasmales de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-booster-bundle-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "BOOSTER_BUNDLE",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution—Phantasmal Flames Booster Bundle",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-booster-bundle-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "BOOSTER_BUNDLE",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Lote de sobres de mejora de Megaevolución-Fuegos Fantasmales de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-booster-display-en",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "BOOSTER_BOX",
+      "language": "en",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Pokémon TCG: Mega Evolution—Phantasmal Flames Booster Display",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/en-us/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    },
+    {
+      "id": "me02-booster-display-es",
+      "set": {
+        "game": "pokemon",
+        "print_line": "INTERNATIONAL",
+        "code": "me02"
+      },
+      "product_type": "BOOSTER_BOX",
+      "language": "es",
+      "region": "GLOBAL",
+      "edition": "standard",
+      "name": "Expositor de sobres de mejora de Megaevolución-Fuegos Fantasmales de JCC Pokémon",
+      "lifecycle": "RELEASED",
+      "provenance": {
+        "url": "https://tcg.pokemon.com/es-es/expansions/phantasmal-flames/",
+        "confirmed_on": "2026-12-12"
+      }
+    }
+  ]
+}
