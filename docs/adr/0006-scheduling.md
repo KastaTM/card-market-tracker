@@ -27,7 +27,8 @@ Constraints:
 `cmt run` is a long-running process and the container `CMD`. It runs a **plain in-process loop**, using only the standard library (`threading`, `time`, `signal`, `tomllib`, and `fcntl` or `msvcrt`). It adds no dependency.
 
 ### Configuration: one file
-- `config/sources.toml` ships in the image. `CMT_SOURCES_FILE` overrides the path.
+- `config/sources.toml` is resolved against the working directory: the repo root in development, `/app` in the image. `CMT_SOURCES_FILE` overrides the path.
+- A `[scheduler]` table in the same file holds `max_concurrent_runs` and `shutdown_grace_seconds`.
 - The file has one `[sources.<id>]` table per source, holding:
   - its budgets (scheduled and manual, ADR-0005);
   - an optional `[sources.<id>.schedule]` block.
@@ -41,12 +42,16 @@ Constraints:
 - The market schedule ships with `enabled = false`. The TCGdex resync uses the OD-10 cadence.
 
 ### Start-up preconditions
-`cmt run` checks these in order. It exits with code 2 and a clear log line on any failure, before scheduling anything:
+`cmt run` checks these in order, before it takes the writer lock or schedules anything:
 1. The config is valid.
 2. The data directory is writable.
-3. The writer lock can be taken (below).
-4. The database exists and is at the Alembic head. If it is not, the log tells the Owner to run `cmt db upgrade`, which takes its verified backup first (P01 AC-05/AC-06). `cmt run` never migrates by itself.
-5. The clock looks synced (below).
+3. The clock looks synced (below).
+4. The database exists and is at the Alembic head. `cmt run` never migrates by itself: `cmt db upgrade` takes its verified backup first (P01 AC-05/AC-06).
+5. The writer lock can be taken (below).
+
+**On a failed check, `cmt run` does not exit.** Exiting would make `restart: unless-stopped` restart it in a loop.
+- It stays up in a not-ready wait: it runs nothing, does not hold the writer lock, logs `scheduler.not_ready` at ERROR with the reason every 5 minutes, and rechecks every 60 s.
+- The Owner can therefore fix the cause from outside, for example by running `cmt db upgrade` (sequence below).
 
 The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cmt run`.
 
@@ -54,6 +59,12 @@ The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cm
 - **Across processes.** `cmt run` holds an exclusive OS lock on `<data_dir>/cmt.writer.lock` for its whole life: `fcntl.flock` on Linux, `msvcrt.locking` on Windows for development. The OS releases it when the process dies, power loss included.
   - Every CLI command that writes (`catalog import`, `market fetch`, `db upgrade`, `sources enable|disable`) takes the same lock for its duration.
   - If the lock is held, the command exits with code 1 and `STORAGE_ERROR` ("another CMT writer is running; stop the service first").
+  - Write sequence on the Pi:
+    1. `docker compose stop`
+    2. `docker compose run --rm <service> cmt …`
+    3. `docker compose start`
+
+    `docker compose exec` cannot write while the service holds the lock.
   - Read-only commands (`sources status`, `healthcheck`, `--version`) never take it.
   - This enforces ADR-0002's single writer process instead of relying on a runbook.
 - **Inside `cmt run`.** One process-wide write lock (`threading.Lock`, owned by `infrastructure/db` next to the engine) is taken around every write transaction, unit writes and health writes alike. It is acquired with a 30 s timeout; a timeout is `STORAGE_ERROR`. Fetching and validation happen outside it, so two runs fetch in parallel but never write at the same time.
@@ -71,14 +82,18 @@ The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cm
 
 ### Clock after power loss
 - **Waking.** The loop never sleeps for a precomputed duration. It wakes at least every 60 s and recomputes due times from the UTC wall clock, so a clock jump after NTP sync is picked up within a minute.
-- **Clock check.** At start-up, if the wall clock is earlier than the latest `source_health.updated_at`, the clock is treated as not synced. The scheduler logs `scheduler.clock_not_synced` and waits, rechecking every 60 s. It starts runs only once the clock passes that time, which keeps stale timestamps out of the database.
+- **Clock check.** At start-up, if the wall clock is earlier than the latest `source_health.updated_at`, the clock is treated as not synced. The scheduler logs `scheduler.clock_not_synced` and waits, rechecking every 60 s.
+  - It waits at most 15 minutes. After that it logs `scheduler.clock_check_expired` at ERROR and goes on, so one future timestamp cannot block it forever.
+  - The check is necessary but not sufficient: a clock that boots behind, but later than the last write, passes it (Owner question on the Pi's RTC).
+  - Interrupted runs are recorded only after this check.
 - **Budgets.** Run durations and budgets use the monotonic clock (ADR-0005), never the wall clock.
 
 ### Missed runs after downtime or power loss
 - **Interrupted runs.** At start-up, a source whose `last_started_at` is later than its `last_finished_at` (or has no finish) was interrupted: a crash, an OOM kill or a power loss.
   - The scheduler records that run as `FAILED` with `INTERNAL_ERROR` and reason `interrupted`, setting `last_finished_at` to now.
   - It does **not** rerun it before the next due time. This stops crash loops: a run that kills the process under `restart: unless-stopped` is retried once a day, not every minute.
-- **Missed runs.** For each enabled schedule, the latest due time `D` before now counts as done if `last_started_at ≥ D − jitter_seconds`. A run that started early, on a negative offset, is not repeated.
+- **Done due times.** A due time `D` counts as done if `last_started_at ≥ D − jitter_seconds`. The scheduler never starts a run for a done due time, so a run that started early, on a negative offset, is not repeated, even after a restart before `D`.
+- **Missed runs.** For each enabled schedule, check the latest due time `D` before now.
   - If `D` is not done, the schedule runs **once**, 60 s after start-up plus an offset in `[0, +jitter_seconds]`. Any number of missed runs collapse into that one, and they are never caught up run by run.
 - **First start.** A source with no health row starts at its next due time.
 - **No retry.** There is no retry within a due period in P2. A failed daily run waits for the next day (Owner question below).
@@ -86,11 +101,11 @@ The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cm
 ### Graceful shutdown
 - **Stop event.** SIGTERM or SIGINT sets one stop event. The loop stops starting runs, and every running run sees it at its next `check_stop()` or wait. Every backoff, `Retry-After` and minimum-interval wait waits on this event (ADR-0005), so no run sleeps through a shutdown.
 - **Transactions.** A unit transaction in progress either commits or rolls back; it is never left half-written (SQLite WAL atomicity).
-- **Outcome.** A run stopped this way ends `ABORTED_SHUTDOWN`. It does not count as a failure and does not write `last_finished_at`, so after the restart it shows as interrupted. Interrupted runs are not rerun before their next due time, so a run cut by `docker compose restart` waits for its next due time.
-- **Grace period.** The process waits up to `shutdown_grace_seconds` (default 20 s) for running runs.
+- **Outcome.** A run stopped this way ends `ABORTED_SHUTDOWN`. It writes only `last_finished_at` (ADR-0005), so it is neither a failure nor "interrupted" after the restart. Like any started run, it is not repeated before its next due time.
+- **Grace period.** The process waits up to `shutdown_grace_seconds` (default 35 s, above the 30 s request deadline) for running runs.
   - If they finish, it exits 0.
   - If not, it logs `scheduler.shutdown.forced`, flushes the log handlers and calls `os._exit(1)`. A plain `sys.exit` would block, because the interpreter joins worker threads at exit.
-- **Compose.** Compose sets `stop_grace_period: 30s`, above the grace period.
+- **Compose.** Compose sets `stop_grace_period: 45s`, above the grace period.
 
 ### Built-in jobs
 The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same loop. It runs no adapter, takes no worker slot and writes nothing to the database.
@@ -130,11 +145,10 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
   - we maintain the loop, signals, the writer lock and shutdown ourselves;
   - the Owner must stop the service before a manual write command (`docker compose stop`, run the command, `docker compose start`). The command says so when it refuses.
 - Follow-up:
-  - INC-02-03: the writer lock is taken by the CLI write commands that exist then;
+  - INC-02-03: the in-process write lock, and the writer lock file taken by the CLI write commands that exist then;
   - INC-02-07:
     - `cmt run` and its start-up checks, and `config/sources.toml` schedules;
-    - the in-process write lock;
-    - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005), and Compose `stop_grace_period: 30s`;
+    - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005), and Compose `stop_grace_period: 45s`;
     - `metrics_snapshot` (closes TD-004);
     - the AC-11 tests;
     - a runbook note on manual imports and the first deployment.

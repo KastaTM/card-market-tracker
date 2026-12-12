@@ -16,6 +16,8 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 
 P01 increments and evidence: docs/phases/P01-catalog/report.md (incl. RW-01 addendum) and decision.md. P00: docs/phases/P00-foundation/.
 
+Proposed scope change (INC-02-02, Owner decision with OD-08): add `cmt sources enable|disable <id>` to INC-02-03; without it ADR-0005 drops the automatic `DISABLED` on access block.
+
 Open rework: none
 Blockers / waiting on Owner: O-1 after INC-02-01; OD-07…OD-10 during the phase; PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.
 Recent decisions: 2026-12-12 — P02 contract approved, incl. PSC-04 (`lane-policy`), PSC-06, PSC-01 — docs/phases/P02-ingestion/contract.md · 2026-12-12 — P01 ACCEPTED, PHASE CLOSED (tag phase-01 on eaa7ad1; Owner waived the same-session review conflict) — docs/phases/P01-catalog/decision.md · 2026-12-12 — P01 REWORK_REQUIRED (RW-01), closed by PR #37 — commit 0826632 · 2026-12-11 — TD-009 deferred to P2; TCG Pocket excluded — PR #34, PR #33 · 2026-12-08 — OD-04, OD-05: ADR-0003, ADR-0004 Accepted — PR #18

@@ -33,11 +33,16 @@ P2 needs one framework for the TCGdex catalog (INC-02-04), the first market sour
   - `unit(name)`, a context manager per unit of work (below);
   - `check_stop()`, which raises `RunStopped(reason)` when a stop was requested;
   - an injectable wall clock, monotonic clock and random source, for tests.
+
+  Run parameters (delta or full, `--set`) are passed to the adapter's constructor, not through `RunContext`.
 - `RunResult` carries:
   - `items_seen`: validated records read from the source, list entries included;
   - `units_done`, `units_skipped`, `units_failed`;
   - the per-run counts the importers already log.
 - **Units.** Adapters split their work into units (a set, a page, a file). Each unit is validated completely, then written in one transaction under the write lock (ADR-0006). A unit committed before a failure stays committed. Writes are idempotent through natural keys and `external_id_mapping` (ADR-0003, ADR-0004).
+- **Unit failure policy.** Each adapter declares `on_unit_failure`: `continue` (the default for new adapters) or `stop`.
+  - The TCGdex catalog adapter keeps `stop` in P2, with its unit being the P01 per-set batch (both languages). P01 stops a run at the first failed set and rolls that set back, and its tests assert that (AC-08, "P01 tests unchanged").
+  - A switch to `continue` is a later Lane A change that updates those tests.
 - **Skip rule.** Each adapter declares how it skips units already done, so a rerun after `BUDGET_EXCEEDED` makes progress instead of starting over. For example, the TCGdex delta resync skips sets whose `cardCount` is unchanged (SPIKE-02-01).
 - Domain packages never import the framework or the adapters (existing import-boundary test).
 
@@ -51,7 +56,9 @@ Outcomes are a closed enum `RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLE
    - A new `run_id` (`new_run_id()`).
    - `last_started_at` is written in its own transaction. If that write fails, the run does not start: the outcome is `FAILED` with `STORAGE_ERROR`.
    - `collector_runs_total{source}` +1, and `collector.run.started` is logged.
-3. **Run.** `adapter.run(ctx)` runs inside `try/except Exception`. `KeyboardInterrupt` and `SystemExit` propagate.
+3. **Run.** `adapter.run(ctx)` runs inside `try/except Exception`.
+   - The CLI and `cmt run` install the same handler for SIGINT and SIGTERM. It sets the stop event, so Ctrl-C or `docker compose stop` during a manual run ends it as `ABORTED_SHUTDOWN` and still records it.
+   - `SystemExit` propagates.
 4. **Classify.** The runner classifies on its own state, never on the adapter's word alone:
    - a stop was requested with reason `SHUTDOWN` → `ABORTED_SHUTDOWN`, even if the adapter returned normally;
    - a budget stop → `FAILED` / `BUDGET_EXCEEDED`;
@@ -61,7 +68,7 @@ Outcomes are a closed enum `RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLE
    - otherwise → `SUCCEEDED`.
 5. **Record.** Health is updated in its own transaction, under the write lock:
    - `last_finished_at` is written for every outcome except `ABORTED_SHUTDOWN`;
-   - an `ABORTED_SHUTDOWN` run changes no health field (ADR-0006 reruns it);
+   - an `ABORTED_SHUTDOWN` run writes only `last_finished_at`. State, counter and category are unchanged, so it is not a failure and not "interrupted" at the next start-up. Like any finished run, it is not repeated before its next due time (ADR-0006);
    - if this write fails (disk full, database locked), the runner logs `collector.health.write_failed` with `STORAGE_ERROR` and still returns. It never raises. At the next start-up the run shows as interrupted (ADR-0006).
    - On `FAILED`, `collector_failures_total{source, error_category}` +1. `adapter_duration_seconds{source}` is always observed.
    - `collector.run.completed`, `collector.run.failed` or `collector.run.aborted` is logged with `run_id`, outcome, category, counts and duration.
@@ -80,7 +87,7 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
 | HTTP 429 | `RATE_LIMITED` | yes, honouring `Retry-After` | run |
 | HTTP 5xx | `SOURCE_UNAVAILABLE` | yes | run (after retries) |
 | HTTP 401, 403 | `ACCESS_BLOCKED` (new value) | no | run |
-| HTTP 404 for one unit's item | `SOURCE_UNAVAILABLE` | no | unit |
+| HTTP 404 for one item inside a unit | adapter rule: TCGdex skips the item and counts it (`skipped_cards`, P01) | no | item, not a failure |
 | Other 4xx; redirect off policy; non-public address | `SOURCE_UNAVAILABLE` | no | run |
 | Body over the size cap, undecodable, not valid JSON, fails the data contract (missing field, wrong type, unexpected null, absurd value) | `INVALID_PAYLOAD` (unchanged) | no | unit |
 | Parses and validates, but shape or semantics changed (selector, currency or stock-semantics change) | `SCHEMA_CHANGED` (unchanged) | no | unit |
@@ -90,8 +97,11 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
 | Missing or invalid source configuration | `CONFIG_ERROR` | no | run |
 | Any other exception | `INTERNAL_ERROR` | no | run |
 
-- Unit-scoped failures roll back that unit, are logged with the unit name, and let the run continue with the next unit. The run then ends `FAILED` with the first unit's category and the `units_failed` count. A permanently broken unit therefore never blocks the others.
-- Run-scoped failures end the run at once.
+- **Scope is decided by where the failure happens.**
+  - A unit-scoped category raised inside `ctx.unit()` rolls back that unit and is logged with the unit name.
+  - With `continue`, the run goes on to the next unit and ends `FAILED` with the first unit's category and `units_failed`. With `stop`, the run ends at that unit.
+  - Run-scoped categories end the run at once, even when they happen inside a unit.
+- **Known consequence:** a unit that is broken for good keeps every run `FAILED` (and the source `FAILED`) until it is fixed or excluded, because it is never "done" by the skip rule. The repeated `ADAPTER_FAILING` event with the unit name is how the Owner finds it (Owner question at OD-08).
 - `INVALID_PAYLOAD` and `SCHEMA_CHANGED` keep their P01 meanings: no P01 test, ADR or v1 data contract changes.
 - A non-public address and an off-policy redirect are also logged with `security_refusal: true`, because they are security signals rather than outages.
 
@@ -103,7 +113,9 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
 - Delay before retry *n* (1-based): `d = 2 s × 2^(n−1)`, so 2 s and 4 s. Then **bounded jitter**: `d × U(0.5, 1.0)` from the context's random source. With a fixed seed and clock the sequence is deterministic.
 - **`Retry-After`** (seconds or an HTTP date) on a 429 or 503 replaces the computed delay when it is longer: `max(Retry-After, d)`. It is never shortened.
   - If it exceeds **300 s**, or the time budget left, the run stops with `RATE_LIMITED`.
-  - The scheduler then defers the source until `next_allowed_at = now + Retry-After`, a persisted column, so a restart does not ignore it.
+  - The source is then deferred until `next_allowed_at = now + min(Retry-After, 24 h)`, a persisted column, so a restart does not ignore it. A longer value is capped and logged, because the header is untrusted input.
+  - A successful run clears `next_allowed_at`. The CLI respects it too, exiting 1 with `RATE_LIMITED`.
+- Backoff delays are also cut short to the time budget left: a delay longer than that ends the run with `BUDGET_EXCEEDED`.
   - `SourceRequestError` gains `retry_after` (INC-02-03).
 - **Every wait is interruptible.** Backoff, `Retry-After` and the client's minimum interval all wait on the run's stop event, never `time.sleep`. A SIGTERM ends a wait at once (ADR-0006).
 - Metrics:
@@ -111,6 +123,7 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
   - `SourceClient` keeps counting `provider_requests_total` and `provider_errors_total{category}`, and `BudgetedClient` does not count them again;
   - the label name stays `category`, as in P01.
 - **Per-host politeness.** Clients for different sources on the same host (`tcgdex`, `tcgdex-market`) share one per-host minimum-interval limiter. Two runs on one host never exceed its interval together.
+  - The limiter is thread-safe: a run reserves its turn under a lock, then waits outside it, interruptibly.
 - **Total deadline per request.** `SourceClient` gets a total deadline per request (default 30 s), covering redirects and the capped body read. `httpx`'s timeout applies per operation, so without it a slow body could take far longer. DNS resolution (`getaddrinfo`) has no timeout in the standard library: it is bounded by the system resolver's timeout, a residual risk.
 
 ### Budgets
@@ -119,7 +132,7 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
   - The scheduler uses the scheduled budget.
   - CLI commands use the manual budget, and `--max-requests` / `--max-duration` can raise it for one run.
   - `docs/sources/<id>.md` only documents the values.
-- `BudgetedClient` checks both budgets **before** each attempt; adapters call `check_stop()` between units. A run therefore overruns its time budget by at most one request: the 30 s deadline plus at most a 300 s `Retry-After` wait.
+- `BudgetedClient` checks both budgets **before** each attempt; adapters call `check_stop()` between units. Waits never exceed the time budget left, so a run overruns its time budget by at most one request deadline (30 s).
 - A spent budget ends the run as `FAILED` / `BUDGET_EXCEEDED`. Units committed so far stay, and the adapter's skip rule lets the next run continue.
 - Initial values, confirmed in each source document:
   - TCGdex delta (scheduled): 2,000 requests / 45 min;
@@ -136,14 +149,16 @@ States are exactly `HEALTHY`, `DEGRADED`, `FAILED`, `DISABLED`. A source with no
 | `DEGRADED` | failed run, counter reaches **3** | `FAILED` | `ADAPTER_FAILING` |
 | `FAILED` | failed run | `FAILED` | `ADAPTER_FAILING` again every 3 further failures |
 | `HEALTHY`, `DEGRADED`, `FAILED` | successful run | `HEALTHY`, counter 0 | `SOURCE_RECOVERED` if it was `DEGRADED` or `FAILED` |
-| any but `DISABLED` | a run ends `ACCESS_BLOCKED` and the previous finished run also ended `ACCESS_BLOCKED` (**2 consecutive**) | `DISABLED` (`disabled_reason = ACCESS_BLOCKED`) | `SOURCE_DISABLED` |
+| any but `DISABLED` | a run ends `ACCESS_BLOCKED` while, before it, `consecutive_failures ≥ 1` and `last_failure_category = ACCESS_BLOCKED` (**2 consecutive**) | `DISABLED` (`disabled_reason = ACCESS_BLOCKED`) | `SOURCE_DISABLED` |
 | any | `cmt sources disable <id>` | `DISABLED` (`disabled_reason = OWNER`) | `SOURCE_DISABLED` |
 | `DISABLED` | `cmt sources enable <id>` | `HEALTHY`, counter 0 | `SOURCE_ENABLED` |
 
-- "Two consecutive" is read from the persisted `last_failure_category` of the previous finished run, so no extra counter is needed.
+- "Two consecutive" is read from the persisted `consecutive_failures` and `last_failure_category`. A success in between resets the counter, so blocked → success → blocked only reaches `DEGRADED`. No extra counter is needed.
 - Every failure category counts toward the counter, including `STORAGE_ERROR` and `INTERNAL_ERROR`. Health answers "is collection from this source working?". The event carries the category, so P6 can route CMT-side faults differently.
 - **Recovery** is automatic for `DEGRADED` and `FAILED`: their schedules keep running, and one successful run returns the source to `HEALTHY`.
-- **`DISABLED` is a database state, never a config flag.** It is left only by `cmt sources enable <id>`, never automatically (§10). The command is proposed for INC-02-03 (scope change, Owner decision with OD-08).
+- **`DISABLED` is a database state, never a config flag.** It is left only by `cmt sources enable <id>`, never automatically (§10).
+  - The command is proposed for INC-02-03: a scope change, decided by the Owner with OD-08.
+  - **If the Owner rejects it**, P2 has no automatic `DISABLED`. `ACCESS_BLOCKED` then only counts as a failure (`DEGRADED`, then `FAILED` with `ADAPTER_FAILING`), so no state is reached that P2 cannot leave.
 - **Disabling a schedule is a different thing.** A schedule's `enabled = false` (ADR-0006) only stops the scheduler from starting runs. The source stays `HEALTHY`, and manual CLI runs still work. AC-10's live `cmt market fetch` runs while the market schedule ships disabled (AC-11). `cmt sources status` shows the health state and the schedule flag as separate fields.
 - System events are logged with event names `system.<TYPE>` and a `system_event` field. They never use a §5.6 market or discovery type, and nothing is delivered in P2 (delivery is P6).
 
@@ -194,6 +209,7 @@ Every time column is UTC and timezone-aware. The scheduler reads `last_started_a
   - `SourceClient` changes: total deadline, interruptible minimum interval, shared per-host limiter, `retry_after` on `SourceRequestError`.
 - Follow-up in INC-02-03:
   - the framework, `BudgetedClient`, `RunOutcome` and `StopReason`;
+  - the in-process write lock (ADR-0006), because health is written under it;
   - the `source_health` migration and `config/sources.toml` loading;
   - `cmt sources status`;
   - `ErrorCategory.ACCESS_BLOCKED` and `BUDGET_EXCEEDED`;
