@@ -3,8 +3,7 @@
 The runner gates on health, starts the run, calls the adapter, classifies the
 outcome on its own state, records health and metrics, and always returns: an
 adapter exception never reaches the caller (context §6.2). Retries, budgets and
-the shared write lock wrap this in INC-02-03b; until then a run makes the requests
-its adapter makes through the `SourceClient` it is given.
+the write lock come from `BudgetedClient` and `infrastructure/db/write_lock.py`.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
@@ -26,6 +25,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from card_market_tracker.infrastructure.http import SourceClient
 from card_market_tracker.infrastructure.logging import ErrorCategory, new_run_id
 from card_market_tracker.infrastructure.metrics import CATALOG, Counter, Histogram
+from card_market_tracker.infrastructure.sources.budget import BudgetedClient
+from card_market_tracker.infrastructure.sources.config import Budget
 from card_market_tracker.infrastructure.sources.health import HealthState as _State
 from card_market_tracker.infrastructure.sources.health import (
     SourceHealth,
@@ -34,7 +35,7 @@ from card_market_tracker.infrastructure.sources.health import (
     record_outcome,
     record_start,
 )
-from card_market_tracker.infrastructure.sources.outcomes import RunOutcome, StopReason
+from card_market_tracker.infrastructure.sources.outcomes import RunOutcome, RunStopped, StopReason
 
 log = logging.getLogger(__name__)
 
@@ -54,14 +55,6 @@ _EVENT_LEVELS = {
 class UnitFailurePolicy(StrEnum):
     CONTINUE = "continue"
     STOP = "stop"
-
-
-class RunStopped(Exception):
-    """A stop was requested: shutdown, or a request or time budget spent."""
-
-    def __init__(self, reason: StopReason) -> None:
-        super().__init__(reason.value)
-        self.reason = reason
 
 
 class _UnitStop(Exception):
@@ -108,22 +101,32 @@ class RunContext:
         run_id: str,
         source_id: str,
         policy: UnitFailurePolicy,
-        client: SourceClient | None,
+        client: BudgetedClient | None,
         uow: object | None,
         stop_event: threading.Event,
         clock: Callable[[], datetime],
         monotonic: Callable[[], float],
         random: random_module.Random,
+        budget: Budget | None = None,
     ) -> None:
         self.run_id, self.source_id, self.client, self.uow = run_id, source_id, client, uow
         self.clock, self.monotonic, self.random = clock, monotonic, random
-        self._policy, self._stop_event = policy, stop_event
+        self._policy, self.stop_event = policy, stop_event
         self.unit_failures: list[tuple[str, ErrorCategory]] = []
         self.units_done = 0
+        self._budget, self._started = budget, monotonic()
 
     def check_stop(self) -> None:
-        if self._stop_event.is_set():
+        """Adapters call this between units: shutdown, then the time budget (ADR-0005)."""
+        if self.stop_event.is_set():
             raise RunStopped(StopReason.SHUTDOWN)
+        if self.client is not None:
+            self.client.check_budgets()
+        elif (
+            self._budget is not None
+            and self.monotonic() - self._started >= self._budget.max_duration_seconds
+        ):
+            raise RunStopped(StopReason.TIME_BUDGET)
 
     @contextmanager
     def unit(self, name: str) -> Iterator[None]:
@@ -188,6 +191,10 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _deferred(health: SourceHealth, now: datetime) -> bool:
+    return health.next_allowed_at is not None and now < health.next_allowed_at
+
+
 def log_system_events(
     events: tuple[SystemEvent, ...],
     health: SourceHealth,
@@ -227,11 +234,15 @@ class Runner:
         adapter: SourceAdapter,
         *,
         client_factory: Callable[[], SourceClient] | None = None,
+        budget: Budget | None = None,
         uow: object | None = None,
         stop_event: threading.Event | None = None,
     ) -> RunReport:
-        """`uow` is the adapter's unit of work for writes (ADR-0005); the write lock wraps it
-        in INC-02-03b."""
+        """Run `adapter` once. With `client_factory`, its client is wrapped in a
+        `BudgetedClient` with `budget`, which is then required. `uow` is the adapter's unit
+        of work for writes (ADR-0005); its transactions take the in-process write lock."""
+        if client_factory is not None and budget is None:
+            raise ValueError("a run that makes requests needs a budget (ADR-0005)")
         source, run_id = adapter.source_id, new_run_id()
         stop_event = stop_event or threading.Event()
         base = {"run_id": run_id, "source": source}
@@ -240,8 +251,9 @@ class Runner:
         now = self._clock()
 
         def start(health: SourceHealth) -> Transition:
-            disabled = health.state is _State.DISABLED
-            return Transition(health if disabled else record_start(health, now))
+            if health.state is _State.DISABLED or _deferred(health, now):
+                return Transition(health)
+            return Transition(record_start(health, now))
 
         try:
             before, _ = self._store.update(source, start)
@@ -256,6 +268,18 @@ class Runner:
         if before.state is _State.DISABLED:
             log.info("collector.run.skipped", extra={**base, "reason": "DISABLED"})
             return RunReport(source, run_id, RunOutcome.SKIPPED_DISABLED, None, RunResult(), 0.0)
+        if _deferred(before, now):  # a gate like DISABLED: no request, health unchanged
+            log.warning(
+                "collector.run.deferred",
+                extra={
+                    **base,
+                    "error_category": ErrorCategory.RATE_LIMITED,
+                    "next_allowed_at": str(before.next_allowed_at),
+                },
+            )
+            return RunReport(
+                source, run_id, RunOutcome.FAILED, ErrorCategory.RATE_LIMITED, RunResult(), 0.0
+            )
         _counter("collector_runs_total").inc(source=source)
         log.info("collector.run.started", extra=base)
         started = self._monotonic()
@@ -270,24 +294,34 @@ class Runner:
             clock=self._clock,
             monotonic=self._monotonic,
             random=self._random,
+            budget=budget,
         )
-        result, failure = self._call(adapter, ctx, client_factory)
+        result, failure = self._call(adapter, ctx, client_factory, budget)
         outcome, category = self._classify(ctx, stop_event, result, failure)
         duration = self._monotonic() - started
-        self._record(source, run_id, outcome, category, result, duration)
+        deferred = ctx.client.deferred_until if ctx.client is not None else None
+        self._record(source, run_id, outcome, category, result, duration, deferred)
         return RunReport(source, run_id, outcome, category, result, duration)
 
-    @staticmethod
     def _call(
+        self,
         adapter: SourceAdapter,
         ctx: RunContext,
         client_factory: Callable[[], SourceClient] | None,
+        budget: Budget | None,
     ) -> tuple[RunResult, BaseException | None]:
         try:
-            if client_factory is None:
+            if client_factory is None or budget is None:
                 return adapter.run(ctx), None
             with client_factory() as client:
-                ctx.client = client
+                ctx.client = BudgetedClient(
+                    client,
+                    budget,
+                    stop_event=ctx.stop_event,
+                    monotonic=self._monotonic,
+                    wall_clock=self._clock,
+                    rng=self._random,
+                )
                 return adapter.run(ctx), None
         except Exception as error:  # isolation: nothing escapes the runner
             # Keep the unit counts: units committed before the failure stay committed.
@@ -326,6 +360,7 @@ class Runner:
         category: ErrorCategory | None,
         result: RunResult,
         duration: float,
+        deferred_until: datetime | None = None,
     ) -> None:
         """5. Record health and metrics. Never raises (ADR-0005)."""
         _histogram("adapter_duration_seconds").observe(duration, source=source)
@@ -334,9 +369,15 @@ class Runner:
         now = self._clock()
         try:
             # Read and write in one transaction: a `sources disable` during the run survives.
-            _, transition = self._store.update(
-                source, lambda health: record_outcome(health, outcome, category, now)
-            )
+            def change(health: SourceHealth) -> Transition:
+                transition = record_outcome(health, outcome, category, now)
+                if outcome is RunOutcome.FAILED and deferred_until is not None:
+                    # A too-long `Retry-After` defers the source across restarts.
+                    deferred = replace(transition.health, next_allowed_at=deferred_until)
+                    return Transition(deferred, transition.events)
+                return transition
+
+            _, transition = self._store.update(source, change)
         except Exception as error:
             log.error(
                 "collector.health.write_failed",

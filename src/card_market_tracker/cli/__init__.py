@@ -26,7 +26,8 @@ from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
 from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
-from card_market_tracker.infrastructure.http import SourceClient
+from card_market_tracker.infrastructure.db.write_lock import StorageLockError, writer_lock
+from card_market_tracker.infrastructure.http import HOST_LIMITER, SourceClient
 from card_market_tracker.infrastructure.logging import (
     ErrorCategory,
     configure_logging,
@@ -180,17 +181,25 @@ def _db(subcommand: str, data_dir: Path) -> int:
             return EXIT_OK
         if not data_dir.is_dir():
             raise OSError(f"data dir {data_dir} is missing or not a directory")
-        backup = None
-        if path.exists() and path.stat().st_size > 0:
-            backup = migrate.backup_database(path, data_dir / "backups")
-            log.info("db.backup.completed", extra={"backup": str(backup)})
-        engine = create_db_engine(path)
-        try:
-            migrate.upgrade(engine)
-            revision = migrate.current_revision(engine)
-        finally:
-            engine.dispose()
-    except (migrate.BackupError, OSError, sqlite3.Error, SQLAlchemyError, AlembicError) as exc:
+        with writer_lock(data_dir):
+            backup = None
+            if path.exists() and path.stat().st_size > 0:
+                backup = migrate.backup_database(path, data_dir / "backups")
+                log.info("db.backup.completed", extra={"backup": str(backup)})
+            engine = create_db_engine(path)
+            try:
+                migrate.upgrade(engine)
+                revision = migrate.current_revision(engine)
+            finally:
+                engine.dispose()
+    except (
+        migrate.BackupError,
+        StorageLockError,
+        OSError,
+        sqlite3.Error,
+        SQLAlchemyError,
+        AlembicError,
+    ) as exc:
         log.error(
             f"db.{subcommand}.failed",
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},
@@ -208,7 +217,7 @@ CURATED_SEALED_DIR = Path("catalog", "sealed")  # under the data dir
 def source_client(source: str) -> SourceClient:
     """The HTTP client for `source` (tests replace this to use a mock transport)."""
     user_agent = f"card-market-tracker/{version('card-market-tracker')} (personal catalog sync)"
-    return SourceClient(tcgdex_policy(user_agent))
+    return SourceClient(tcgdex_policy(user_agent), limiter=HOST_LIMITER)
 
 
 def _not_at_head(path: Path) -> str | None:
@@ -262,13 +271,14 @@ def _sources(subcommand: str, source_id: str | None, data_dir: Path) -> int:
             return EXIT_OK
         assert source_id is not None
         now = datetime.now(UTC)
-        if subcommand == "enable":
-            _, transition = store.update(source_id, lambda health: enable(health, now))
-        else:
-            change = lambda health: disable(health, DisabledReason.OWNER, now)  # noqa: E731
-            _, transition = store.update(source_id, change)
+        with writer_lock(data_dir):  # ADR-0006: a write command refuses while `cmt run` runs
+            if subcommand == "enable":
+                _, transition = store.update(source_id, lambda health: enable(health, now))
+            else:
+                change = lambda health: disable(health, DisabledReason.OWNER, now)  # noqa: E731
+                _, transition = store.update(source_id, change)
         log_system_events(transition.events, transition.health, current_run_id())
-    except (sqlite3.Error, SQLAlchemyError, OSError, ValueError) as exc:  # ValueError: bad row
+    except (StorageLockError, sqlite3.Error, SQLAlchemyError, OSError, ValueError) as exc:
         log.error(
             f"sources.{subcommand}.failed",
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},
@@ -296,6 +306,18 @@ def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "source": source, "error": error},
         )
         return EXIT_UNHEALTHY
+    try:
+        with writer_lock(data_dir):  # ADR-0006: one writer process
+            return _run_catalog_import(source, set_id, data_dir, path)
+    except StorageLockError as exc:
+        log.error(
+            "catalog.import.failed",
+            extra={"error_category": exc.category, "source": source, "error": str(exc)},
+        )
+        return EXIT_UNHEALTHY
+
+
+def _run_catalog_import(source: str, set_id: str | None, data_dir: Path, path: Path) -> int:
     engine = create_db_engine(path)
     service = CatalogService(CATALOG_AUTHORITIES)
     counts: SealedImportCounts | ImportCounts

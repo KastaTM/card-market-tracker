@@ -6,7 +6,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -19,6 +19,7 @@ from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthS
 from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.metrics import CATALOG, Counter, Histogram
+from card_market_tracker.infrastructure.sources.config import Budget
 from card_market_tracker.infrastructure.sources.framework import (
     RunContext,
     Runner,
@@ -37,6 +38,7 @@ from card_market_tracker.infrastructure.sources.health import (
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome, StopReason
 
 NOW = datetime(2026, 12, 12, 4, 0, tzinfo=UTC)
+BUDGET = Budget(max_requests=100, max_duration_seconds=3600)
 Behaviour = Callable[[RunContext], RunResult]
 
 
@@ -154,7 +156,7 @@ def test_disabled_source_makes_no_request(runner: Runner, store: SqlSourceHealth
         return RunResult(items_seen=1)
 
     adapter = FakeAdapter("fw-disabled", fetch)
-    report = runner.run(adapter, client_factory=factory)
+    report = runner.run(adapter, budget=BUDGET, client_factory=factory)
 
     assert report.outcome is RunOutcome.SKIPPED_DISABLED
     assert (adapter.calls, built, requests) == (0, [], [])
@@ -174,7 +176,7 @@ def test_client_is_built_per_run_and_closed(runner: Runner) -> None:
         ctx.client.get("/cards")
         return RunResult(items_seen=1)
 
-    report = runner.run(FakeAdapter("fw-client", fetch), client_factory=factory)
+    report = runner.run(FakeAdapter("fw-client", fetch), budget=BUDGET, client_factory=factory)
     assert report.outcome is RunOutcome.SUCCEEDED
     assert len(clients) == 1 and len(requests) == 1
     with pytest.raises(RuntimeError):  # closed after the run
@@ -264,7 +266,9 @@ def test_collector_metrics_updated(runner: Runner) -> None:
         return RunResult(items_seen=1)
 
     adapter = FakeAdapter("fw-metrics", fetch)
-    runner.run(adapter, client_factory=lambda: _client([], status=503))
+    runner.run(
+        adapter, budget=BUDGET, client_factory=lambda: _client([], status=404)
+    )  # 404: not retried
     runner.run(FakeAdapter("fw-metrics", _ok))
 
     assert runs.value(source="fw-metrics") == before[0] + 2
@@ -475,7 +479,9 @@ def test_access_blocked_twice_disables_and_stops_requests(
 
     adapter = FakeAdapter("fw-blocked", fetch)
     outcomes = [
-        runner.run(adapter, client_factory=lambda: _client(requests, status=403)).category
+        runner.run(
+            adapter, budget=BUDGET, client_factory=lambda: _client(requests, status=403)
+        ).category
         for _ in range(3)
     ]
     assert outcomes == [ErrorCategory.ACCESS_BLOCKED, ErrorCategory.ACCESS_BLOCKED, None]
@@ -495,3 +501,82 @@ def test_disable_during_a_run_survives_the_record(
     assert report.outcome is RunOutcome.SUCCEEDED
     health = store.get("fw-race")
     assert (health.state, health.disabled_reason) == (HealthState.DISABLED, "OWNER")
+
+
+def test_runner_budget_stops_run(runner: Runner) -> None:
+    def fetch_many(ctx: RunContext) -> RunResult:
+        assert ctx.client is not None
+        for _ in range(5):
+            ctx.client.get("/cards")
+        return RunResult(items_seen=5)
+
+    requests: list[httpx.Request] = []
+    report = runner.run(
+        FakeAdapter("fw-budget-run", fetch_many),
+        budget=Budget(max_requests=2, max_duration_seconds=3600),
+        client_factory=lambda: _client(requests),
+    )
+    assert (report.outcome, report.category) == (RunOutcome.FAILED, ErrorCategory.BUDGET_EXCEEDED)
+    assert len(requests) == 2
+
+
+def test_time_budget_is_checked_between_units(store: SqlSourceHealthStore) -> None:
+    ticks = iter([0.0, 0.0, 10.0, 10.0, 10.0])
+    runner = Runner(store, clock=lambda: NOW, monotonic=lambda: next(ticks))
+
+    def units(ctx: RunContext) -> RunResult:
+        ctx.check_stop()
+        return RunResult(items_seen=1)
+
+    report = runner.run(
+        FakeAdapter("fw-time", units), budget=Budget(max_requests=1, max_duration_seconds=5)
+    )
+    assert report.category is ErrorCategory.BUDGET_EXCEEDED
+
+
+def test_requests_need_a_budget(runner: Runner) -> None:
+    with pytest.raises(ValueError, match="budget"):
+        runner.run(FakeAdapter("fw-nobudget", _ok), client_factory=lambda: _client([]))
+
+
+def test_long_retry_after_defers_the_source(runner: Runner, store: SqlSourceHealthStore) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    def fetch(ctx: RunContext) -> RunResult:
+        assert ctx.client is not None
+        ctx.client.get("/cards")
+        return RunResult(items_seen=1)
+
+    def factory() -> SourceClient:
+        policy = HttpPolicy(
+            source="fw-http",
+            base_url="https://api.example.org",
+            user_agent="t",
+            min_interval_seconds=0,
+        )
+        return SourceClient(
+            policy,
+            transport=httpx.MockTransport(handler),
+            resolver=lambda _h: ["93.184.216.34"],
+            wall_clock=lambda: NOW,
+        )
+
+    adapter = FakeAdapter("fw-deferred-run", fetch)
+    report = runner.run(adapter, budget=BUDGET, client_factory=factory)
+    assert report.category is ErrorCategory.RATE_LIMITED
+    assert store.get("fw-deferred-run").next_allowed_at == NOW + timedelta(seconds=3600)
+
+    again = runner.run(adapter, budget=BUDGET, client_factory=factory)  # gated: no request
+    assert (again.outcome, again.category) == (RunOutcome.FAILED, ErrorCategory.RATE_LIMITED)
+    assert adapter.calls == 1
+    health = store.get("fw-deferred-run")
+    assert health.consecutive_failures == 1  # the gate leaves health unchanged
+
+
+def test_next_allowed_at_in_the_past_does_not_gate(
+    runner: Runner, store: SqlSourceHealthStore
+) -> None:
+    store.save(SourceHealth("fw-past", next_allowed_at=NOW - timedelta(seconds=1), updated_at=NOW))
+    assert runner.run(FakeAdapter("fw-past", _ok)).outcome is RunOutcome.SUCCEEDED
+    assert store.get("fw-past").next_allowed_at is None

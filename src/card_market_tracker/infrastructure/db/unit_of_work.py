@@ -18,6 +18,7 @@ from card_market_tracker.infrastructure.db.repositories import (
     SqlGameRepository,
     SqlProductRepository,
 )
+from card_market_tracker.infrastructure.db.write_lock import write_lock
 
 
 def sql_repositories(session: Session) -> CatalogRepositories:
@@ -41,7 +42,11 @@ class SqlUnitOfWork:
         `BEGIN IMMEDIATE`: matching reads before it writes, so the transaction
         takes the write lock first (ADR-0002, single writer).
         """
-        with Session(self._engine.execution_options(**IMMEDIATE)) as session, session.begin():
+        with (
+            write_lock(),  # ADR-0006: one writer at a time inside the process
+            Session(self._engine.execution_options(**IMMEDIATE)) as session,
+            session.begin(),
+        ):
             yield sql_repositories(session)
 
 

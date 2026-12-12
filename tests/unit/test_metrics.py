@@ -54,3 +54,10 @@ def test_histogram_tracks_count_sum_and_buckets() -> None:
     assert snapshot.count == 3
     assert snapshot.total == pytest.approx(5.55)
     assert snapshot.bucket_counts == (1, 2, 3)  # cumulative: <=0.1, <=1.0, +Inf
+
+
+def test_adapter_duration_buckets_reach_one_hour() -> None:
+    histogram = CATALOG["adapter_duration_seconds"]
+    assert isinstance(histogram, Histogram)
+    assert histogram.buckets[-1] == 3600.0
+    assert set(histogram.buckets) > {60.0, 300.0, 900.0, 1800.0}

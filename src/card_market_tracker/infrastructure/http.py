@@ -6,15 +6,23 @@ between requests. Redirects are followed by hand, at most `max_redirects`, and
 only to HTTPS hosts whose every address is public (no private, loopback or
 link-local target). The host check runs before httpx connects; a DNS answer that
 changes in between (rebinding) is a residual risk noted in the threat model.
+
+ADR-0005 additions: a total deadline per request (redirects and body read
+included); `Retry-After` on 429/503 is parsed onto the error; the minimum interval
+is kept by a per-host limiter that clients of one host share, and its wait ends at
+once when a bound stop event is set (`RequestInterrupted`).
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -39,15 +47,65 @@ class HttpPolicy:
     max_response_bytes: int = 2_000_000
     min_interval_seconds: float = 1.0
     max_redirects: int = 3
+    deadline_seconds: float = 30.0  # total per request: every hop and the capped body read
 
 
 class SourceRequestError(Exception):
     """A request failed; `category` is the `error_category` to log."""
 
-    def __init__(self, category: ErrorCategory, message: str, *, status: int | None = None):
+    def __init__(
+        self,
+        category: ErrorCategory,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ):
         super().__init__(message)
         self.category = category
         self.status = status
+        self.retry_after = retry_after  # seconds, from an untrusted header (429/503 only)
+
+
+class RequestInterrupted(Exception):
+    """A wait inside the client ended because the bound stop event was set."""
+
+
+def parse_retry_after(value: str | None, now: datetime) -> float | None:
+    """Seconds from a `Retry-After` header (delta-seconds or an HTTP date), or None."""
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return max(0.0, (when - now).total_seconds())
+
+
+class HostLimiter:
+    """Minimum interval between requests per host, shared by every client of that host.
+
+    Thread-safe: a caller reserves its slot under the lock and waits outside it.
+    """
+
+    def __init__(self) -> None:
+        self._next: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def reserve(self, host: str, interval: float, now: float) -> float:
+        """Seconds to wait before this request may go out."""
+        with self._lock:
+            slot = max(now, self._next.get(host, now))
+            self._next[host] = slot + interval
+            return slot - now
+
+
+HOST_LIMITER = HostLimiter()  # the process-wide limiter production clients share
 
 
 def _counter(name: str) -> Counter:
@@ -66,6 +124,8 @@ class SourceClient:
         resolver: Resolver = resolve_host,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        limiter: HostLimiter | None = None,
+        wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if not policy.base_url.startswith("https://"):
             raise ValueError("sources are reached over HTTPS only")
@@ -73,7 +133,10 @@ class SourceClient:
         self._resolver = resolver
         self._clock = clock
         self._sleep = sleep
-        self._last_request: float | None = None
+        self._wall_clock = wall_clock
+        self._limiter = limiter or HostLimiter()
+        self._stop: threading.Event | None = None
+        self.requests_sent = 0  # every hop, for the request budget (ADR-0005)
         self._http = httpx.Client(
             base_url=policy.base_url,
             headers={
@@ -95,6 +158,10 @@ class SourceClient:
     def close(self) -> None:
         self._http.close()
 
+    def bind_stop(self, stop: threading.Event) -> None:
+        """Make every wait in this client end at once when `stop` is set."""
+        self._stop = stop
+
     def __enter__(self) -> SourceClient:
         return self
 
@@ -113,16 +180,19 @@ class SourceClient:
 
     def _get(self, path: str, params: Mapping[str, str] | None) -> bytes:
         url = self._http.build_request("GET", path, params=params).url
+        deadline = self._clock() + self._policy.deadline_seconds
         for _hop in range(self._policy.max_redirects + 1):
             self._check_public(url)
             self._wait_turn()
+            self._check_deadline(deadline, url)
+            self.requests_sent += 1
             try:
                 with self._http.stream("GET", url) as response:
                     if response.is_redirect:
                         url = self._next_url(response)
                         continue
-                    self._check_status(response)
-                    return self._read_capped(response)
+                    self._check_status(response, self._wall_clock())
+                    return self._read_capped(response, deadline)
             except httpx.TimeoutException as error:
                 raise SourceRequestError(ErrorCategory.NETWORK_ERROR, f"timeout: {url}") from error
             except httpx.TransportError as error:
@@ -140,11 +210,21 @@ class SourceClient:
         raise SourceRequestError(ErrorCategory.SOURCE_UNAVAILABLE, f"too many redirects: {url}")
 
     def _wait_turn(self) -> None:
-        if self._last_request is not None:
-            wait = self._last_request + self._policy.min_interval_seconds - self._clock()
-            if wait > 0:
+        host = self._http.base_url.host
+        wait = self._limiter.reserve(host, self._policy.min_interval_seconds, self._clock())
+        if wait > 0:
+            if self._stop is None:
                 self._sleep(wait)
-        self._last_request = self._clock()
+            elif self._stop.wait(wait):
+                raise RequestInterrupted(f"stopped while waiting for {host}")
+        elif self._stop is not None and self._stop.is_set():
+            raise RequestInterrupted(f"stopped before a request to {host}")
+
+    def _check_deadline(self, deadline: float, url: httpx.URL) -> None:
+        if self._clock() > deadline:
+            raise SourceRequestError(
+                ErrorCategory.NETWORK_ERROR, f"request deadline exceeded: {url}"
+            )
 
     def _check_public(self, url: httpx.URL) -> None:
         if url.scheme != "https":
@@ -176,7 +256,7 @@ class SourceClient:
         return response.url.join(location)
 
     @staticmethod
-    def _check_status(response: httpx.Response) -> None:
+    def _check_status(response: httpx.Response, now: datetime) -> None:
         status = response.status_code
         if 200 <= status < 300:
             return
@@ -186,9 +266,14 @@ class SourceClient:
             category = ErrorCategory.ACCESS_BLOCKED
         else:
             category = ErrorCategory.SOURCE_UNAVAILABLE
-        raise SourceRequestError(category, f"HTTP {status}: {response.url}", status=status)
+        retry_after = None
+        if status in (429, 503):
+            retry_after = parse_retry_after(response.headers.get("retry-after"), now)
+        raise SourceRequestError(
+            category, f"HTTP {status}: {response.url}", status=status, retry_after=retry_after
+        )
 
-    def _read_capped(self, response: httpx.Response) -> bytes:
+    def _read_capped(self, response: httpx.Response, deadline: float) -> bytes:
         limit = self._policy.max_response_bytes
         declared = response.headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > limit:
@@ -197,6 +282,7 @@ class SourceClient:
             )
         body = bytearray()
         for chunk in response.iter_bytes():
+            self._check_deadline(deadline, response.url)
             body += chunk
             if len(body) > limit:
                 raise SourceRequestError(

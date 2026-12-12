@@ -13,6 +13,7 @@ from itertools import accumulate
 
 Labels = tuple[tuple[str, str], ...]
 DEFAULT_BUCKETS = (0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
+ADAPTER_DURATION_BUCKETS = (*DEFAULT_BUCKETS, 300.0, 900.0, 1800.0, 3600.0)
 
 
 class MetricKind(StrEnum):
@@ -90,5 +91,8 @@ _COUNTERS = {
 
 CATALOG: dict[str, Counter | Histogram] = {
     **{name: Counter(name, text) for name, text in _COUNTERS.items()},
-    "adapter_duration_seconds": Histogram("adapter_duration_seconds", "Adapter run duration"),
+    # Runs last up to 45 min (delta) or 14 h (full import): buckets reach 1 h (ADR-0005).
+    "adapter_duration_seconds": Histogram(
+        "adapter_duration_seconds", "Adapter run duration", buckets=ADAPTER_DURATION_BUCKETS
+    ),
 }
