@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT — awaiting Owner approval |
+| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01) |
 | Drafted | 2026-12-12 by Orchestrator |
 | Source | `docs/context.md` §12 (P2 row), §6.2, §6.6, §6.7, §8, §10, §13, §15 (Q1, Q5); P01 decision and retro |
 | Baseline (git blobs on `main` `5be11af`) | `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `e4ae68ed9792e847c5b0f247355e84dd3a03a74a7e8ea993416f941425acf184` (`git show HEAD:<path> \| sha256sum`) |
@@ -21,12 +21,14 @@ Every source runs through one isolated, health-tracked, polite adapter framework
 3. Polling cadence per source (Q5) for the sources used in P2.
 4. Debt whose exit is P2: TD-005 (container `sleep infinity`), TD-009 (authority attribute updates), TD-010 (no health, backoff or budget).
 5. **PSC-04, approved by the Owner 2026-12-12, with the `lane-policy` check:** P00 retro items 1, 2, 4, 5 and P01 retro items 1, 2, 4, 5 (see INC-02-01).
+6. **PSC-01, approved 2026-12-12:** per-package coverage gate, closes TD-002 (INC-02-08).
+7. **PSC-06, approved 2026-12-12:** periodic `metrics_snapshot` log event, closes TD-004 (INC-02-07).
 
 ## Out of scope
 - **Storing observations or price history** (P3: observation store, snapshot strategy ADR, `ANOMALOUS_INPUT`). In P2 market observations are built, validated and counted, never persisted. The market schedule ships `DISABLED` until P3 stores them, so P2 never polls prices it would throw away.
 - Raw-payload retention and pruning (P3, §6.4).
 - Retail stores, listing states, change events (P4); discovery (P5); alerts and Telegram (P6). System-health conditions are emitted as structured log events and metrics only; their delivery channel is P6.
-- A metrics exporter (TD-004), unless PSC-06 is approved.
+- A metrics exporter, Prometheus or dashboards (PSC-06 closes TD-004 with a log event only).
 - FastAPI, `/health` and `/readiness` endpoints (the service has no HTTP surface in P2).
 - Deployment to the Pi, backups running on the Pi, TD-006, TD-011 (P3).
 - Any change to `docs/context.md`. Any `AGENTS.md` change other than the PSC-04 diff below.
@@ -94,12 +96,14 @@ Approved in principle by the Owner 2026-12-12; this exact diff is approved with 
 | AC-08 | The TCGdex catalog import runs on the framework (closes TD-010): backoff, budgets and health apply; every P01 catalog test stays green. Authority updates (closes TD-009): a record from an entity's authority source updates name, rarity, release date and MSRP; a non-authority source never does; `updated_at` changes only on a real change. | P01 tests unchanged and green; `test_authority_updates_non_key_attributes`, `test_non_authority_never_updates`, `test_updated_at_only_on_real_change`; TD-009 and TD-010 closed in `TECHNICAL_DEBT.md` |
 | AC-09 | Market data contract v1 for the OD-07 source: `docs/data-contracts/market-<id>-v1.md` from TEMPLATE, registered in the README; Pydantic models reject missing fields, wrong types, unexpected nulls and non-ISO currencies; prices parse to `Decimal` (never `float`); each price is tagged with a §5.5 price type; fixtures (normal, missing field, malformed, empty, pagination if any, non-EUR currency, absurd price) are small and sanitized. | Files; `tests/contract/test_market_<id>_contract.py`; `test_price_is_decimal_with_currency` |
 | AC-10 | `uv run cmt market fetch --source <id> [--set <code>]` validates, maps and normalizes records into observation objects (canonical product or candidate, source, `observed_at` UTC, price type, `Decimal` + currency) without persisting them; unmatched products go to the candidate queue (ADR-0004); zero items → `EMPTY_RESULT`, exit ≠ 0; a rerun creates no duplicate candidates or mappings; logs carry `run_id` and counts; `products_processed_total` is incremented. One live fetch of one set, with its log summary, is in the report. | `test_market_record_normalizes_to_observation`, `test_unmapped_market_product_becomes_candidate`, `test_market_fetch_empty_fails`, `test_market_fetch_is_idempotent`; live-run excerpt in the INC-02-06 report |
-| AC-11 | `uv run cmt run` is the long-running scheduler per ADR-0006 and the container `CMD` (closes TD-005): schedules come from config, per-source interval with bounded jitter, global concurrency limit, writes serialized, SIGTERM finishes or aborts the current run cleanly; schedules flagged `DISABLED` never run; the market schedule ships `DISABLED`; the TCGdex resync runs at the OD-10 cadence. The CI arm64 smoke starts the container with `cmt run`, and `cmt healthcheck` reports healthy. | `test_scheduler_jitter_within_bounds`, `test_global_concurrency_limit`, `test_writes_are_serialized`, `test_sigterm_stops_cleanly`, `test_disabled_schedule_never_runs`, `test_market_schedule_disabled_by_default`; CI `docker (linux/arm64)` log on the head SHA |
+| AC-11 | `uv run cmt run` is the long-running scheduler per ADR-0006 and the container `CMD` (closes TD-005): schedules come from config, per-source interval with bounded jitter, global concurrency limit, writes serialized, SIGTERM finishes or aborts the current run cleanly; schedules flagged `DISABLED` never run; the market schedule ships `DISABLED`; the TCGdex resync runs at the OD-10 cadence. The CI arm64 smoke starts the container with `cmt run`, and `cmt healthcheck` reports healthy. | `test_scheduler_jitter_within_bounds`, `test_global_concurrency_limit`, `test_writes_are_serialized`, `test_sigterm_stops_cleanly`, `test_disabled_schedule_never_runs`, `test_market_schedule_disabled_by_default`, `test_metrics_snapshot_logged` (PSC-06); CI `docker (linux/arm64)` log on the head SHA |
 | AC-12 | Docs: `docs/ARCHITECTURE.md` describes the framework, health and scheduler; each P2 source document carries its cadence (OD-10); the threat-model rows "External responses" (budgets, backoff) and "Agent tooling" (`lane-policy`) move to `implemented (P2)` with links; TD-005, TD-009, TD-010 closed and any new debt registered. | Files; threat-model tests; `docs-layout` gate |
+| AC-13 | `scripts/gates.py` coverage gate enforces ≥ 90 % for `catalog/`, `normalization/` and `observations/` and fails if overall coverage drops below the committed `coverage-baseline.json`, which only moves up (closes TD-002). | `test_coverage_gate_per_package`, `test_coverage_gate_no_regression`; `gates.json` coverage reason lists each package |
 
 ## Proposed scope changes (Owner decision)
-- **PSC-06 — Close TD-004 cheaply.** `cmt run` logs a `metrics_snapshot` event with every §6.6 counter every 15 minutes (no exporter, no new dependency). TD-004's horizon is "when the first collector runs on the Pi (P2–P3)". *Orchestrator recommends approving it inside INC-02-07.*
-- **Carried from P01, still undecided:** PSC-01 (per-package coverage gate, closes TD-002; more relevant now that P2 adds `normalization/` code: *recommended*), PSC-02 (`cmt-data-contract` skill), PSC-03 (`cmt-source-assessment` skill; could be derived from SPIKE-02-01), PSC-05 (permission deny rules, TD-007). Also PSC-S1, PSC-S2, PSC-S4, GitHub 2FA.
+- **PSC-06 — APPROVED 2026-12-12.** `cmt run` logs a `metrics_snapshot` event with every §6.6 counter every 15 minutes (no exporter, no new dependency); closes TD-004. In INC-02-07, covered by AC-11 (`test_metrics_snapshot_logged`).
+- **PSC-01 — APPROVED 2026-12-12.** Per-package coverage gate; closes TD-002. INC-02-08, AC-13.
+- **Carried from P01, still undecided:** PSC-02 (`cmt-data-contract` skill), PSC-03 (`cmt-source-assessment` skill; could be derived from SPIKE-02-01), PSC-05 (permission deny rules, TD-007). Also PSC-S1, PSC-S2, PSC-S4, GitHub 2FA.
 
 ## Increment plan
 Order = dependency order. Briefs in `increments.md`.
@@ -108,15 +112,16 @@ Order = dependency order. Briefs in `increments.md`.
 |---|---|---|---|---|
 | INC-02-01 | `lane-policy` check, `gates-report`, PSC-04 text | A (CI, agent tooling) | AC-01, AC-02 | — |
 | O-1 | Owner: add `lane-policy` to required checks | Owner action | AC-01 (protection) | INC-02-01 |
+| INC-02-08 | Per-package coverage gate (PSC-01) | A (CI / gates) | AC-13 | INC-02-01 |
 | SPIKE-02-01 | Market-price source assessment + cadence (Q1, Q5) | C (docs only) | AC-03 | — |
 | INC-02-02 | ADR-0005 adapter architecture + ADR-0006 scheduling | A (ADRs) | AC-04, AC-05 | SPIKE-02-01 |
-| INC-02-03 | Adapter framework and source health | A (schema, network behaviour) | AC-06, AC-07, AC-12 (part) | INC-02-02, OD-08 |
+| INC-02-03 | Adapter framework and source health | A (schema, network behaviour) | AC-06, AC-07, AC-12 (part) | INC-02-02, INC-02-08, OD-08 |
 | INC-02-04 | TCGdex on the framework + authority updates | A (identity/matching rules) | AC-08, AC-12 (part) | INC-02-03 |
 | INC-02-05 | Market data contract v1 | A (new data contract) | AC-09 | INC-02-03, OD-07 |
 | INC-02-06 | Market adapter and `cmt market fetch` | A (mapping, network client) | AC-10, AC-12 (part) | INC-02-05 |
 | INC-02-07 | Scheduler `cmt run` + container entry point | A (Docker, CI, dependency if any) | AC-11, AC-12 (part) | INC-02-04, OD-09, OD-10 |
 
-SPIKE-02-01 and INC-02-01 can run in parallel.
+SPIKE-02-01 and INC-02-01 can run in parallel. INC-02-08 merges before INC-02-03, the first increment with new `normalization/` or `observations/` code.
 
 ## Spikes
 - **SPIKE-02-01** — *Which legitimate sources give EUR market reference prices (§5.5 types) for singles and sealed, with terms that allow storing the history, and what polling cadence fits each P2 source and the Pi?* · timebox 3 h · output: `docs/sources/<id>.md` per candidate + `spike-02-01-findings.md` (AC-03). Options only; the Owner decides OD-07 and OD-10.
@@ -147,7 +152,7 @@ Threat-model rows (`docs/threat-model/THREAT_MODEL.md`):
 | Formatting / lint | Required |
 | Types | `mypy --strict src/` |
 | Tests | Unit, integration, contract, regression |
-| Coverage | ≥ 80 % overall; ≥ 90 % for `normalization/` and domain logic — enforced if PSC-01 is approved, otherwise `coverage report --include` output in each report |
+| Coverage | ≥ 80 % overall; ≥ 90 % for `catalog/`, `normalization/`, `observations/`, never below `coverage-baseline.json` — enforced by the gate from INC-02-08 (before it: `coverage report --include` output in the report) |
 | Security | Audit + secret scan; threat model updated (AC-12) |
 | Architecture / DB | `reviewer` every increment; `arq` for ADRs, the health migration and market mapping; migrations reversible |
 | Docs | Every increment |
@@ -171,10 +176,11 @@ Docs: ADR-0005, ADR-0006, `docs/sources/<market candidates>.md`, `docs/data-cont
 | INC-02-05 | Claude Sonnet 5.5 · medium | Contract, models, fixtures |
 | INC-02-06 | Claude Sonnet 5.5 · medium | Adapter and normalization; mapping tests by `qa`; `sec` review |
 | INC-02-07 | Claude Sonnet 5.5 · medium | Scheduler, Docker, CI (`sre`) |
+| INC-02-08 | Claude Sonnet 5.5 · medium | Gates script (`sre`) |
 | Fixture sanitising, docs sync | Claude Haiku 5.5 | Mechanical work |
 | `reviewer`, `arq`, `sec` (all) | Claude Opus 5.5 · high | §13.8 |
 
 The §13.8 cross-phase escalation row is not used: its model is not confirmed available. Escalation triggers (switch to Claude Opus 5.5 · high and report the switch): a gate fails twice for the same reason; a mapping or identity question not answered by ADR-0003/0004 (stop and ask the Orchestrator); a scheduling or concurrency bug that reproduces only on arm64; the market source behaves differently from its contract in the live run; any doubt about whether a source's terms allow storing prices (stop and ask).
 
 ## Ready check
-Every Appendix A field is filled; every increment has a brief in `increments.md` and a lane; every AC maps to an increment and an evidence type. Orchestrator evidence access, checked 2026-12-12: GitHub REST read/comment works from the Orchestrator session; artifact download does not, which `gates-report` (AC-01) removes. **Ready, subject to Owner approval.**
+Every Appendix A field is filled; 8 increments + 1 spike; every increment has a brief in `increments.md` and a lane; every AC maps to an increment and an evidence type. Orchestrator evidence access, checked 2026-12-12: GitHub REST read/comment works from the Orchestrator session; artifact download does not, which `gates-report` (AC-01) removes. **Ready. Approved by the Owner 2026-12-12.**

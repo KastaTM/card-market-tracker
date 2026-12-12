@@ -33,6 +33,20 @@ After INC-02-01 merges, the Owner adds `lane-policy` to the required status chec
 
 ---
 
+## INC-02-08
+
+```
+INC-02-08 — Per-package coverage gate (PSC-01)     Lane: A (CI / gates)
+Covers: AC-13      Depends on: INC-02-01      Merge before: INC-02-03
+```
+**Change:** `scripts/gates.py` coverage gate: ≥ 90 % per package for `catalog/`, `normalization/`, `observations/` (an empty package is skipped and named in the reason), plus ≥ 80 % overall; overall coverage must not drop below `coverage-baseline.json` (committed, two decimals). The gate never lowers the baseline; a PR raises it only by editing the file, which `reviewer` checks. `gates.json` coverage reason lists each package. Close TD-002 in `TECHNICAL_DEBT.md`.
+**Tests:** `test_coverage_gate_per_package` (a package at 89.9 % fails), `test_coverage_gate_no_regression` (below baseline fails, equal passes).
+**Review:** `reviewer` + `sec` (gates script runs in CI).
+**Out of scope:** changing the 80 % overall threshold; coverage for `infrastructure/` or `cli/` beyond the overall rule.
+**Done when:** gates PASS and `lane-policy` green on head SHA · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
 ## SPIKE-02-01
 
 ```
@@ -65,7 +79,7 @@ Covers: AC-04, AC-05      Depends on: SPIKE-02-01
 
 ```
 INC-02-03 — Adapter framework and source health     Lane: A (schema, network behaviour)
-Covers: AC-06, AC-07, AC-12 (part)      Depends on: INC-02-02, OD-08
+Covers: AC-06, AC-07, AC-12 (part)      Depends on: INC-02-02, INC-02-08, OD-08
 ```
 **Change:** per ADR-0005: the adapter interface and runner in `infrastructure/sources/`; retry with backoff, bounded jitter and `Retry-After`; request and time budgets; zero-items rule; isolation. A reversible migration for source health (state, consecutive failures, last success, last failure category, timestamps) and its model; transitions per ADR-0005; system-health events (`ADAPTER_FAILING`, `SOURCE_DEGRADED`) as structured log events in the system family; the five collector metrics; `cmt sources status` (JSON). ARCHITECTURE section; threat-model "External responses" row.
 **Tests:** the AC-06 and AC-07 test names, with fake adapters and a fixed clock and seed; migration round-trip. Health-transition tests written by `qa`.
@@ -123,8 +137,8 @@ Covers: AC-10, AC-12 (part)      Depends on: INC-02-05
 INC-02-07 — Scheduler cmt run + container entry point     Lane: A (Docker, CI, dependency if any)
 Covers: AC-11, AC-12 (part)      Depends on: INC-02-04, OD-09, OD-10
 ```
-**Change:** `cmt run` per ADR-0006: schedules from config with per-source interval and bounded jitter, global concurrency limit, serialized writes, clean SIGTERM, `DISABLED` schedules skipped; the TCGdex resync at the OD-10 cadence; the market schedule present but `DISABLED`. `Dockerfile` `CMD` becomes `cmt run` (closes TD-005); the CI arm64 smoke starts it and checks `cmt healthcheck`. If PSC-06 is approved: a `metrics_snapshot` log event every 15 minutes (closes TD-004). Final ARCHITECTURE, threat-model and TECHNICAL_DEBT updates (AC-12).
-**Tests:** the AC-11 test names (fake clock; `cmt run` SIGTERM as a subprocess); compose policy test still green.
+**Change:** `cmt run` per ADR-0006: schedules from config with per-source interval and bounded jitter, global concurrency limit, serialized writes, clean SIGTERM, `DISABLED` schedules skipped; the TCGdex resync at the OD-10 cadence; the market schedule present but `DISABLED`. `Dockerfile` `CMD` becomes `cmt run` (closes TD-005); the CI arm64 smoke starts it and checks `cmt healthcheck`. A `metrics_snapshot` log event every 15 minutes with every §6.6 counter (PSC-06, closes TD-004). Final ARCHITECTURE, threat-model and TECHNICAL_DEBT updates (AC-12).
+**Tests:** the AC-11 test names incl. `test_metrics_snapshot_logged` (fake clock; `cmt run` SIGTERM as a subprocess); compose policy test still green.
 **Review:** `reviewer` + `sec` (container, CI).
 **Out of scope:** Pi deployment and log rotation (P3, TD-006); enabling the market schedule; alert delivery.
 **Done when:** gates PASS incl. arm64 smoke on head SHA · reviews OK · STATUS updated · Orchestrator review comment · Owner approval → Executor prepares `report.md` (Appendix B).
