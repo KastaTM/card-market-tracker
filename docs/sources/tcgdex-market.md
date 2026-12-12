@@ -1,0 +1,31 @@
+# TCGdex card pricing (`tcgdex-market`)
+
+Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1](../context.md#141-project-skills) (`cmt-source-assessment`), Health status from [§6.6](../context.md#66-observability-from-phase-0). Market fields added by SPIKE-02-01 (price types per [§5.5](../context.md#55-price-types)).
+
+| Field | Value |
+|---|---|
+| Type | market |
+| Access method | official API (the `pricing` block of `GET https://api.tcgdex.net/v2/{lang}/cards/{id}`; not in set listings; not queryable through GraphQL — "Cannot query field pricing", checked 2026-12-12) |
+| Terms of service notes | No terms page (see [`tcgdex.md`](tcgdex.md)). <https://tcgdex.dev/markets-prices> (read 2026-12-12) names the sources as Cardmarket (EUR) and TCGplayer (USD); Cardmarket refreshed daily; a provider is omitted when the card is not listed. No licence, attribution or storage terms for the pricing data. The MIT licence of `tcgdex/cards-database` does not mention prices. Checked 2026-12-12. |
+| robots.txt status | Same host as the catalog: `Disallow: /` aimed at crawlers, API use accepted by the Owner (OD-03). Checked 2026-12-08. |
+| Rate limit | None documented. Self-imposed: ≤ 1 request/s, sequential (current `tcgdex_policy`). One request per card. |
+| Polling interval | Proposed (OD-10): once a day, after 13:00 UTC, for a watchlist of sets only (see findings). |
+| Owner module | `observations` (adapter would live in `infrastructure/sources/tcgdex/`) |
+| Verdict | RESTRICTED (checked 2026-12-12) |
+| Health status | DISABLED (no adapter) |
+
+## Market fields
+| Field | Value |
+|---|---|
+| Price types (§5.5) | `cardmarket.low` → `MARKETPLACE_LOWEST`; `trend` → `MARKETPLACE_TREND`; `avg`, `avg1`, `avg7`, `avg30` → `MARKETPLACE_AVG_SOLD` with a window (mapping proposed; Cardmarket's own definitions **not verified**). `-holo` keys are the holo / reverse-holo printing. TCGplayer block is USD (out of scope). |
+| Currency | `cardmarket.unit` = `EUR` (verified on `sv03.5-001`, `sv03.5-199`) |
+| VAT | Not stated |
+| Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z |
+| Storing history allowed | **Not stated** (neither allowed nor forbidden) |
+| Coverage | Singles only, all languages share the Cardmarket product (`idProduct`, e.g. 733794). No sealed. |
+
+## Notes
+- **Why RESTRICTED:** keyless, already integrated, EUR, daily; but the prices are Cardmarket's data re-served by a volunteer project with no stated licence or permission to store a history. Same kind of judgement call as OD-03; the Owner can accept the risk explicitly.
+- `idProduct` is Cardmarket's product id, so it doubles as an external-ID mapping to [`cardmarket-price-guide`](cardmarket-price-guide.md).
+- Null and zero values occur (`avg-holo: null`, `trend-holo: 0` on a card with no holo printing): zero must be read as "no price", never as €0.
+- **Load:** a full EN pass is ~24,147 requests (≈ 6.7 h at 1 req/s) per day: too heavy for a volunteer API; only a watchlist is reasonable.

@@ -10,3 +10,9 @@ Every data source is registered here before an adapter is built, per [context §
 | [pokemon.com / pokemon.es card database](pokemon-com-card-database.md) | catalog | HTML | REJECTED | DISABLED |
 | [Cardmarket product catalog](cardmarket-catalog.md) | catalog | official API (closed) | RESTRICTED | DISABLED |
 | [TCGCSV (TCGplayer mirror)](tcgcsv.md) | catalog | public feed | RESTRICTED | DISABLED |
+| [TCGdex card pricing](tcgdex-market.md) | market | official API | RESTRICTED | DISABLED |
+| [Cardmarket price guide files](cardmarket-price-guide.md) | market | public download file | RESTRICTED | DISABLED |
+| [Pokémon TCG API card prices](pokemontcg-io-market.md) | market | official API | REJECTED | DISABLED |
+| [PokemonPriceTracker API](pokemonpricetracker.md) | market | official API (key) | RESTRICTED | DISABLED |
+| [CardTrader marketplace API](cardtrader.md) | marketplace | official API (token) | RESTRICTED | DISABLED |
+| [JustTCG API](justtcg.md) | market | official API (key) | REJECTED | DISABLED |
