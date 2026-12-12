@@ -5,7 +5,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
 | INC-02-01 — `lane-policy` check, `gates-report`, PSC-04 text | A | in review | #42 | `lane-policy` red until the Orchestrator review; label `orchestrator:reviewed` created 2026-12-12 (Owner OK); then O-1 |
-| INC-02-08 — Per-package coverage gate (PSC-01) | A | in review | — | Closes TD-002, opens TD-012; baseline 93.96 (CI Linux figure on 7cd84c6); merge before INC-02-03 |
+| INC-02-08 — Per-package coverage gate (PSC-01) | A | merged | #45 | Closes TD-002, opens TD-012; baseline 93.96; reviewed by a fresh-context subagent under Owner delegation 2026-12-12 |
 | SPIKE-02-01 — Market-price source assessment + cadence | C | in review | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md |
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | Both `Proposed`; waiting on OD-08, OD-09 on the PR |
 | INC-02-03 — Adapter framework and source health | A | planned | — | |
