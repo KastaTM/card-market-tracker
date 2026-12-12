@@ -29,7 +29,7 @@ From then on, everything follows the normal flow below.
 |---|---|---|---|
 | **Owner** | The human | Approves scope, roadmap and every Lane A change; merges to `main` | — |
 | **Orchestrator** | Claude project "CMT — Orchestrator" | Contracts, executor prompts, reviews, decisions, STATUS (phase level) | Writes production code or tests; reviews work it directed in the same session |
-| **Executor** | A Claude Code session in the local folder | Implements **one increment per session**, exactly as briefed | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED` |
+| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged |
 
 ## Lanes (context §13.3)
 - **A — Decision:** ADRs, schema and migrations, identity and matching, breaking data contracts, security, CI, new dependencies, agent tooling. Needs Orchestrator review **and** Owner approval before merge.
@@ -73,7 +73,7 @@ When in doubt, use the higher lane.
 5. Open the PR: Conventional Commits title, exactly one label `lane:A|B|C` (`lane-policy` checks it), and the **Increment Report** (context Appendix F) as the body.
 6. Update your increment's row in `docs/STATUS.md` in the same PR.
    Rework that lands after `report.md` also appends an `Addendum — RW-xx` section to it.
-7. Send the Increment Report to the Owner and **stop**. Don't merge.
+7. Send the Increment Report to the Owner. Don't merge. Then continue with the next **ready** increment (every dependency merged on `main`, its Owner decisions recorded), starting from a fresh `main` and re-reading `docs/STATUS.md` and its brief. If none is ready, **stop** and say exactly what blocks it.
 
 ## Commands
 | Task | Command | Available from |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01; PSC-07 amendment approved the same day) |
+| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01; PSC-07 and PSC-08 amendments approved the same day) |
 | Drafted | 2026-12-12 by Orchestrator |
 | Source | `docs/context.md` §12 (P2 row), §6.2, §6.6, §6.7, §8, §10, §13, §15 (Q1, Q5); P01 decision and retro |
 | Baseline (git blobs on `main` `5be11af`) | `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `e4ae68ed9792e847c5b0f247355e84dd3a03a74a7e8ea993416f941425acf184` (`git show HEAD:<path> \| sha256sum`) |
@@ -32,7 +32,7 @@ Every source runs through one isolated, health-tracked, polite adapter framework
 - A metrics exporter, Prometheus or dashboards (PSC-06 closes TD-004 with a log event only).
 - FastAPI, `/health` and `/readiness` endpoints (the service has no HTTP surface in P2).
 - Deployment to the Pi, backups running on the Pi, TD-006, TD-011 (P3).
-- Any change to `docs/context.md`. Any `AGENTS.md` change other than the PSC-04 and PSC-07 diffs below.
+- Any change to `docs/context.md` or `AGENTS.md` other than the PSC-04, PSC-07 and PSC-08 diffs below.
 
 ## Dependencies
 - P01 PHASE CLOSED 2026-12-12, tag `phase-01` (met).
@@ -109,6 +109,20 @@ Approved in principle by the Owner 2026-12-12; this exact diff is approved with 
   ```diff
   -- **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
   +- **Lane A review is recorded on the PR:** post a comment `Orchestrator review: <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` for the PR's current head; only on `ACCEPTED`, then add the label `orchestrator:reviewed`. The required `lane-policy` check passes only when the latest such comment names the current head with `ACCEPTED`, so a new push or a later verdict invalidates the review.
+  ```
+- **PSC-08 — requested by the Owner 2026-12-12; approved by merging PR #44 (Lane A).** One Executor session works through the ready P02 increments one at a time, one PR each, instead of one increment per session. Gates are unchanged: the Executor never merges, never starts an increment whose dependencies are not merged or whose Owner decisions are missing, and every Lane A PR still needs the Orchestrator review and Owner approval. Applied directly in PR #44, because the hooks block the Executor from editing `docs/context.md`:
+  ```diff
+  AGENTS.md — Roles
+  -| **Executor** | A Claude Code session in the local folder | Implements **one increment per session**, exactly as briefed | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED` |
+  +| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged |
+  AGENTS.md — Executor workflow
+  -7. Send the Increment Report to the Owner and **stop**. Don't merge.
+  +7. Send the Increment Report to the Owner. Don't merge. Then continue with the next **ready** increment (every dependency merged on `main`, its Owner decisions recorded), starting from a fresh `main` and re-reading `docs/STATUS.md` and its brief. If none is ready, **stop** and say exactly what blocks it.
+  docs/context.md §13.1 (Executor row) and §13.4 (flow); version 2.4 → 2.5
+  -| **Executor** | A Claude Code session, one per increment (or one per phase if the phase is small) | …
+  +| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | …
+  -    STATUS.md row updated · Executor posts an Increment Report (App. F) and STOPS
+  +    STATUS.md row updated · Executor posts an Increment Report (App. F), then starts the next ready increment or STOPS
   ```
 - **Carried from P01, still undecided:** PSC-02 (`cmt-data-contract` skill), PSC-03 (`cmt-source-assessment` skill; could be derived from SPIKE-02-01), PSC-05 (permission deny rules, TD-007). Also PSC-S1, PSC-S2, PSC-S4, GitHub 2FA.
 
