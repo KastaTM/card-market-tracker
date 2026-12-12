@@ -31,8 +31,13 @@ from card_market_tracker.infrastructure.logging import (
     new_run_id,
 )
 from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
+from card_market_tracker.infrastructure.sources.catalog_import import CatalogImportError
+from card_market_tracker.infrastructure.sources.curated_sealed.importer import (
+    CuratedSealedImporter,
+    SealedImportCounts,
+)
 from card_market_tracker.infrastructure.sources.tcgdex.importer import (
-    CatalogImportError,
+    ImportCounts,
     TcgdexImporter,
     tcgdex_policy,
 )
@@ -55,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     db_commands.add_parser("current", help="print the current migration revision")
     catalog = commands.add_parser("catalog", help="canonical catalog")
     catalog_commands = catalog.add_subparsers(dest="catalog_command")
-    importer = catalog_commands.add_parser("import", help="import sets and singles from a source")
+    importer = catalog_commands.add_parser("import", help="import catalog entries from a source")
     importer.add_argument("--source", required=True, choices=sorted(SOURCES))
     importer.add_argument(
         "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
@@ -110,6 +115,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.print_help()
         return EXIT_CONFIG
+    if args.command == "catalog" and args.source != "tcgdex" and args.set_id is not None:
+        parser.error("--set applies only to --source tcgdex")
     run_id = new_run_id()
     try:
         settings = load_settings()
@@ -172,7 +179,8 @@ def _db(subcommand: str, data_dir: Path) -> int:
     return EXIT_OK
 
 
-SOURCES = ("tcgdex",)
+SOURCES = ("curated-sealed", "tcgdex")
+CURATED_SEALED_DIR = Path("catalog", "sealed")  # under the data dir
 
 
 def source_client(source: str) -> SourceClient:
@@ -196,12 +204,15 @@ def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
         )
         return EXIT_UNHEALTHY
     engine = create_db_engine(path)
+    service = CatalogService(CATALOG_AUTHORITIES)
+    counts: SealedImportCounts | ImportCounts
     try:
-        with source_client(source) as client:
-            importer = TcgdexImporter(
-                client, SqlUnitOfWork(engine), CatalogService(CATALOG_AUTHORITIES)
-            )
-            counts = importer.run(set_id)
+        if source == "curated-sealed":
+            directory = data_dir / CURATED_SEALED_DIR
+            counts = CuratedSealedImporter(directory, SqlUnitOfWork(engine), service).run()
+        else:
+            with source_client(source) as client:
+                counts = TcgdexImporter(client, SqlUnitOfWork(engine), service).run(set_id)
     except CatalogImportError as exc:
         log.error(
             "catalog.import.failed",

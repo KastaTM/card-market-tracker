@@ -5,6 +5,7 @@ Every data source is registered here before an adapter is built, per [context §
 | Source | Type | Access method | Verdict | Status |
 |---|---|---|---|---|
 | [TCGdex](tcgdex.md) | catalog | official API | ALLOWED | DISABLED |
+| [Curated sealed catalog](curated-sealed.md) | catalog | local curated files | ALLOWED | DISABLED |
 | [Pokémon TCG API](pokemontcg-io.md) | catalog | official API | RESTRICTED | DISABLED |
 | [pokemon.com / pokemon.es card database](pokemon-com-card-database.md) | catalog | HTML | REJECTED | DISABLED |
 | [Cardmarket product catalog](cardmarket-catalog.md) | catalog | official API (closed) | RESTRICTED | DISABLED |

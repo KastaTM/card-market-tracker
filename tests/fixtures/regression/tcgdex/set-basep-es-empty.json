@@ -1,0 +1,14 @@
+{
+  "id": "basep",
+  "name": "Wizards Black Star Promos",
+  "releaseDate": "1999-07-01",
+  "serie": {
+    "id": "base",
+    "name": "Clásica"
+  },
+  "cards": [],
+  "cardCount": {
+    "total": 0,
+    "official": 0
+  }
+}

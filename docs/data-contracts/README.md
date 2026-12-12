@@ -5,3 +5,4 @@ One versioned contract per data boundary (external → ingestion → domain), pe
 | Contract | Version | Boundary | Status |
 |---|---|---|---|
 | [Catalog: TCGdex sets and singles](catalog-tcgdex-v1.md) | V1 | TCGdex REST API → catalog ingestion → matching input | Active |
+| [Catalog: curated sealed products](catalog-sealed-curated-v1.md) | V1 | Owner-curated files `data/catalog/sealed/` → catalog ingestion → matching input | Active |
