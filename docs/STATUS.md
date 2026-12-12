@@ -8,8 +8,8 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 | INC-02-08 — Per-package coverage gate (PSC-01) | A | merged | #45 | Closes TD-002, opens TD-012; baseline 93.96; reviewed by a fresh-context subagent under Owner delegation 2026-12-12 |
 | SPIKE-02-01 — Market-price source assessment + cadence | C | in review | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md |
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | ADR-0005, ADR-0006 Accepted (OD-08, OD-09, Owner 2026-12-12); INC-02-03 brief needs amending first (Orchestrator) |
-| INC-02-03a — Adapter framework and source health | A | in review | #48 | Split from INC-02-03 (PR #47); incl. `cmt sources enable\|disable`; migration 0004 `source_health` |
-| INC-02-03b — Client hardening, budgets and write locks | A | planned | — | Split from INC-02-03 (PR #47) |
+| INC-02-03a — Adapter framework and source health | A | merged | #48 | Split from INC-02-03 (PR #47); incl. `cmt sources enable\|disable`; migration 0004 `source_health` |
+| INC-02-03b — Client hardening, budgets and write locks | A | in review | #49 | Split from INC-02-03 (PR #47); `next_allowed_at` gate and lock-timeout category from TD-013 |
 | INC-02-04 — TCGdex on the framework + authority updates | A | planned | — | Closes TD-009, TD-010 |
 | INC-02-05 — Market data contract v1 | A | planned | — | After OD-07 |
 | INC-02-06 — Market adapter and `cmt market fetch` | A | planned | — | |

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from card_market_tracker.infrastructure.db.engine import IMMEDIATE
 from card_market_tracker.infrastructure.db.models import SourceHealthRow
+from card_market_tracker.infrastructure.db.write_lock import write_lock
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.sources.health import (
     DisabledReason,
@@ -67,7 +68,11 @@ class SqlSourceHealthStore:
         """Read, apply `change` and write in one `BEGIN IMMEDIATE` transaction (ADR-0002), so
         no concurrent writer's change is lost between the read and the write. Nothing is
         written when the health is unchanged. Returns (before, transition)."""
-        with Session(self._engine.execution_options(**IMMEDIATE)) as session, session.begin():
+        with (
+            write_lock(),
+            Session(self._engine.execution_options(**IMMEDIATE)) as session,
+            session.begin(),
+        ):
             row = session.get(SourceHealthRow, source_id)
             before = SourceHealth(source_id) if row is None else _to_health(row)
             transition = change(before)

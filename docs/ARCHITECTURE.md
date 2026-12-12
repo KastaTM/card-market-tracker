@@ -41,12 +41,15 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 
 ## Source adapters and health (P02)
 
-Per [ADR-0005](adr/0005-adapter-architecture.md); retries, budgets and the write lock arrive in INC-02-03b, the scheduler in INC-02-07 ([ADR-0006](adr/0006-scheduling.md)).
+Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-scheduling.md); the scheduler arrives in INC-02-07.
 
 - **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, and later the schedules. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
 - **Framework** (`infrastructure/sources/framework.py`): a `SourceAdapter` returns a `RunResult` from `run(ctx)`. `Runner.run` gates on health (`DISABLED` → `SKIPPED_DISABLED`, no client built), writes `last_started_at`, calls the adapter inside `try/except`, classifies the outcome (`RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLED`, `ABORTED_SHUTDOWN`), records health in its own transaction and always returns. Zero `items_seen` is `EMPTY_RESULT`. `ctx.unit(name)` contains unit-scoped failures (`INVALID_PAYLOAD`, `SCHEMA_CHANGED`, `EMPTY_RESULT`) under the adapter's `continue` or `stop` policy; every other category ends the run.
+- **Requests** (`infrastructure/sources/budget.py`): the runner wraps each run's `SourceClient` in a `BudgetedClient`. At most 3 attempts per request, only for network errors, 429 and 5xx; delay `2 s * 2^(n-1) * U(0.5, 1.0)` from the run's seeded random source; a `Retry-After` (seconds or HTTP date) longer than that replaces it. A `Retry-After` over 300 s or over the time left ends the run `RATE_LIMITED` and sets `next_allowed_at = now + min(Retry-After, 24 h)`; until then the runner refuses the source (`RATE_LIMITED`, no request, health unchanged). The request budget (every attempt and redirect hop) and the time budget (monotonic) are checked before each attempt and by `ctx.check_stop()`; a spent budget is `BUDGET_EXCEEDED`. Every wait (backoff, `Retry-After`, minimum interval) is on the run's stop event.
+- **Source client limits** (`infrastructure/http.py`): a 30 s total deadline per request, redirects and body read included; clients of one host share one minimum-interval limiter (`HOST_LIMITER`).
+- **Single writer** (`infrastructure/db/write_lock.py`): every write transaction (`SqlUnitOfWork`, `SqlSourceHealthStore.update`) takes one in-process `threading.Lock` with a 30 s timeout (a nested write on one thread times out too) (`StorageLockError`, `STORAGE_ERROR`). The write commands (`db upgrade`, `catalog import`, `sources enable|disable`) hold the cross-process lock on `<data dir>/cmt.writer.lock` and exit 1 with `STORAGE_ERROR` while another writer holds it; read-only commands never take it.
 - **Health** (`infrastructure/sources/health.py`, table `source_health`, migration `0004`): states `HEALTHY`, `DEGRADED` (1 failure), `FAILED` (3), `DISABLED` (two `ACCESS_BLOCKED` runs in a row, or the Owner). One success returns `DEGRADED` or `FAILED` to `HEALTHY`; only `cmt sources enable` leaves `DISABLED`. Transitions log `system.SOURCE_DEGRADED`, `system.ADAPTER_FAILING` (at 3, then every 3), `system.SOURCE_RECOVERED`, `system.SOURCE_DISABLED` and `system.SOURCE_ENABLED`, with a `system_event` field; nothing is delivered in P2.
-- **Metrics and logs:** `collector_runs_total{source}`, `collector_failures_total{source, error_category}`, `adapter_duration_seconds{source}`; `SourceClient` keeps counting `provider_requests_total` and `provider_errors_total{category}`. `collector.run.started`, `.completed`, `.failed`, `.aborted` and `.skipped` carry the `run_id` as a field.
+- **Metrics and logs:** `collector_runs_total{source}`, `collector_failures_total{source, error_category}`, `adapter_duration_seconds{source}`; `SourceClient` keeps counting `provider_requests_total` and `provider_errors_total{category}`. `collector.run.started`, `.completed`, `.failed`, `.aborted`, `.skipped` and `.deferred` carry the `run_id` as a field; `collector.retry_after.capped` logs a `Retry-After` above 24 h.
 
 ## Persistence
 
@@ -59,9 +62,9 @@ Per [ADR-0005](adr/0005-adapter-architecture.md); retries, budgets and the write
 |---|---|---|
 | `cmt --version` | prints the version | 0 |
 | `cmt healthcheck` | JSON health status | 0 healthy, 1 unhealthy, 2 config |
-| `cmt db upgrade` | backs up an existing database, checks it, migrates to head | 0, 1 `STORAGE_ERROR` |
+| `cmt db upgrade` | backs up an existing database, checks it, migrates to head; holds the writer lock | 0, 1 `STORAGE_ERROR` |
 | `cmt db current` | prints the current revision | 0, 1 |
 | `cmt catalog import --source tcgdex [--set <id>]` | imports sets and singles (`en`, `es`); needs a database at head | 0, 1 with the failure's `error_category` |
+| `cmt catalog import --source curated-sealed` | imports the sealed products of `<data dir>/catalog/sealed/*.json` ([contract](data-contracts/catalog-sealed-curated-v1.md)); import the TCGdex sets first | 0, 1 with the failure's `error_category`, 2 with `--set` |
 | `cmt sources status` | JSON health per configured source, with the schedule flag as a separate field; needs a database at head | 0, 1 `STORAGE_ERROR`, 2 `CONFIG_ERROR` |
 | `cmt sources enable\|disable <id>` | leaves or enters `DISABLED` (reason `OWNER`); `enable` also clears `next_allowed_at`; logs the system event | 0, 1 `STORAGE_ERROR`, 2 unknown source or `CONFIG_ERROR` |
-| `cmt catalog import --source curated-sealed` | imports the sealed products of `<data dir>/catalog/sealed/*.json` ([contract](data-contracts/catalog-sealed-curated-v1.md)); import the TCGdex sets first | 0, 1 with the failure's `error_category`, 2 with `--set` |

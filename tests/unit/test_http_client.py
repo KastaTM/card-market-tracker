@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
 
-from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
+from card_market_tracker.infrastructure.http import (
+    HostLimiter,
+    HttpPolicy,
+    RequestInterrupted,
+    SourceClient,
+    SourceRequestError,
+)
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.metrics import CATALOG, Counter
 from tests.conftest import NetworkAccessError
@@ -278,3 +285,94 @@ def test_invalid_idna_host_is_a_network_error() -> None:
     ):
         c.get("/x")
     assert error.value.category is ErrorCategory.NETWORK_ERROR
+
+
+# --- INC-02-03b: SourceClient hardening (ADR-0005) ---
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [("120", 120.0), ("0", 0.0), ("soon", None), ("-5", None), ("\u00b2", None), ("9" * 40, 1e40)],
+)
+def test_retry_after_is_attached_to_the_error(header: str, expected: float | None) -> None:
+    with (
+        client(
+            lambda _r: httpx.Response(429, headers={"Retry-After": header.encode("latin-1")})
+        ) as c,
+        pytest.raises(SourceRequestError) as error,
+    ):
+        c.get("/x")
+    assert error.value.retry_after == expected
+
+
+def test_retry_after_ignored_on_other_statuses() -> None:
+    with (
+        client(lambda _r: httpx.Response(500, headers={"Retry-After": "60"})) as c,
+        pytest.raises(SourceRequestError) as error,
+    ):
+        c.get("/x")
+    assert error.value.retry_after is None
+
+
+def test_total_deadline_covers_a_slow_body() -> None:
+    clock = FakeClock()
+
+    class SlowStream(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            for _ in range(5):
+                clock.now += 10.0  # each chunk arrives within the per-operation timeout
+                yield b"x"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=SlowStream())
+
+    with (
+        client(handler, clock=clock, deadline_seconds=30.0) as c,
+        pytest.raises(SourceRequestError) as error,
+    ):
+        c.get("/x")
+    assert error.value.category is ErrorCategory.NETWORK_ERROR
+    assert "deadline" in str(error.value)
+
+
+def test_hosts_share_one_limiter() -> None:
+    clock = FakeClock()
+    limiter = HostLimiter()
+
+    def make() -> SourceClient:
+        return SourceClient(
+            policy(),
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200)),
+            resolver=lambda _h: [PUBLIC],
+            clock=clock,
+            sleep=clock.sleep,
+            limiter=limiter,
+        )
+
+    with make() as first, make() as second:
+        first.get("/a")
+        second.get("/b")  # another source on the same host waits its turn
+    assert clock.slept == [1.0]
+
+
+def test_minimum_interval_wait_is_interruptible() -> None:
+    clock = FakeClock()
+    stop = threading.Event()
+    with client(lambda _r: httpx.Response(200), clock=clock) as c:
+        c.bind_stop(stop)
+        c.get("/a")
+        stop.set()
+        with pytest.raises(RequestInterrupted):
+            c.get("/b")
+
+
+def test_requests_sent_counts_redirect_hops() -> None:
+    responses = iter(
+        [
+            httpx.Response(302, headers={"location": "https://api.example.org/v2/y"}),
+            httpx.Response(200),
+        ]
+    )
+    with client(lambda _r: next(responses), min_interval_seconds=0) as c:
+        c.get("/x")
+        assert c.requests_sent == 2
