@@ -22,16 +22,16 @@ Only a full run (no `--only`, no `--fix`) writes `gates.json`. Partial and `--fi
 - `git_sha` equals `HEAD`. A different SHA means the file is left over from an earlier run: run again.
 - The tree is clean. If it is not, the results include uncommitted changes, so say so next to the SHA.
 
-**A PR or a pushed commit.** Use CI on that exact head SHA, not a local run:
+**A PR or a pushed commit.** Use CI on that exact head SHA, not a local run. CI publishes `gates.json` as the text of a `gates-report` check-run on the head SHA, so no artifact download is needed:
 
 ```
 gh pr view <N> --json headRefOid,state,url
+gh api "repos/{owner}/{repo}/commits/<head-sha>/check-runs?check_name=gates-report" --jq '.check_runs[0] | {html_url, conclusion, text: .output.text}'
 gh run list --commit <head-sha> --json databaseId,status,conclusion,url,workflowName
 gh run view <run-id> --json jobs
-gh run download <run-id> -n gates -D <new empty temp directory>
 ```
 
-Read `gates.json` from that directory and check its `git_sha` equals the head SHA. The two `docker (...)` jobs come from `gh run view`. No run, a run still in progress, or no artifact means not verified: report `FAIL` with that reason.
+Parse `text` as `gates.json` and check its `git_sha` equals the head SHA. If CI was re-run, the API's default `filter=latest` returns only the newest `gates-report`. The two `docker (...)` jobs come from `gh run view`. Only for commits older than `gates-report` (before P02), fall back to the artifact: `gh run download <run-id> -n gates -D <new empty temp directory>`. No run, a run still in progress, or no `gates-report` and no artifact means not verified: report `FAIL` with that reason.
 
 ## Report
 

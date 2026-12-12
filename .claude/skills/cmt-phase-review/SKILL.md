@@ -25,9 +25,9 @@ If this session wrote or directed the implementation under review, say so. Recom
 
 If `gh` isn't available, ask the Owner for links. Any item you can't check is `NOT VERIFIED`, and `NOT VERIFIED` counts as `NOT MET`.
 
-1. **PR facts.** Run `gh pr view <n> --json state,headRefOid,baseRefName,labels,files,additions,deletions,reviews`. The lane label must match the brief.
+1. **PR facts.** Run `gh pr view <n> --json state,headRefOid,baseRefName,labels,files,additions,deletions,reviews`. Exactly one lane label, and it must match the brief.
 2. **CI on the exact head commit.** Run `gh pr checks <n>` and `gh run list --commit <headSHA>`. Every required check must be green **on the head SHA**. A green run on an older commit doesn't count.
-3. **Gates.** Download `gates.json` from the run (`gh run download`) and compare it, line by line, with what the report claims.
+3. **Gates.** Read `gates.json` from the `gates-report` check-run on the head SHA, as the `cmt-gates` skill describes, and compare it, line by line, with what the report claims.
 4. **Scope.** Compare the changed files against the brief or contract. Flag out-of-scope changes. Flag edits to protected files (`docs/context.md`, accepted ADRs, `decision.md`, workflows outside Lane A).
 5. **Acceptance criteria.** For each AC, find its evidence: the test exists and ran in CI, the file exists, the CI step passed. Mark each one `MET`, `NOT MET` or `NOT VERIFIED`.
 6. **Independent review.** The `reviewer` subagent's output is present. For Lane A, `sec` has reviewed where security is touched.
@@ -47,6 +47,7 @@ Rank findings by severity. Keep the decision short.
 
 - **Phase review:** write `docs/phases/PNN-*/decision.md`.
 - **Increment review:** draft the PR review. Posting it publishes on the Owner's behalf, so ask first unless this request already asked for it.
+- **Lane A increment, once posting is approved:** check that the head SHA is still the one you reviewed (`gh pr view <n> --json headRefOid`). Post the review as a PR comment whose body starts exactly with `Orchestrator review:` followed by the verdict (`gh pr comment <n> --body-file <file>`), then add the label (`gh pr edit <n> --add-label orchestrator:reviewed`). Order matters: the label event reruns `lane-policy`, which needs a comment created after the head commit. Then confirm `lane-policy` is green on the head SHA (`gh pr checks <n>`). A later push invalidates the review: review again, post a new comment, and remove and re-add the label to rerun the check.
 - **ACCEPTED phase:** propose a retro (5 bullets max: what changes in skills, hooks, `CLAUDE.md` or context) and the `phase-NN` tag. The Owner merges and tags, or approves you doing it.
 - Update STATUS with the `cmt-status` skill.
 - Never declare `PHASE CLOSED` without `ACCEPTED`.
