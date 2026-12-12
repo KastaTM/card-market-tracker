@@ -25,10 +25,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 PASS, FAIL, NA = "PASS", "FAIL", "N/A"
 COVERAGE_MIN = 80.0
+# P02 AC-13 (closes TD-002): per-package minimum and a committed no-regression baseline.
+PACKAGE_COVERAGE_MIN = 90.0
+COVERAGE_PACKAGES = ("catalog", "normalization", "observations")
+COVERAGE_PACKAGE_ROOT = "src/card_market_tracker"
+COVERAGE_BASELINE = "coverage-baseline.json"
 MAX_REASON_CHARS = 2000
 AUDIT_IGNORE_FILE = "audit-ignore.toml"
 SECRETS_BASELINE = ".secrets.baseline"
@@ -59,7 +65,7 @@ REQUIRED_DOCS = (
 class Context:
     root: Path
     fix: bool = False
-    coverage_percent: float | None = None
+    coverage: dict[str, Any] | None = None  # the coverage.py JSON report of this run
     today: date = field(default_factory=lambda: datetime.now(UTC).date())
 
 
@@ -135,7 +141,7 @@ def types_gate(ctx: Context) -> tuple[str, str]:
 
 
 def tests_gate(ctx: Context) -> tuple[str, str]:
-    ctx.coverage_percent = None
+    ctx.coverage = None
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "coverage.json"
         command = _python_module(
@@ -150,8 +156,7 @@ def tests_gate(ctx: Context) -> tuple[str, str]:
         if result.returncode != 0:
             return FAIL, f"exit {result.returncode}: {_tail(result.stdout + result.stderr)}"
         if report.is_file():
-            totals = json.loads(report.read_text(encoding="utf-8"))["totals"]
-            ctx.coverage_percent = float(totals["percent_covered"])
+            ctx.coverage = json.loads(report.read_text(encoding="utf-8"))
     summaries = re.findall(r"^\d+ passed.*$", result.stdout, flags=re.MULTILINE)
     return PASS, summaries[-1] if summaries else ""
 
@@ -168,12 +173,54 @@ def docker_gate(ctx: Context) -> tuple[str, str]:
     return FAIL, f"CI docker job: {result}"
 
 
+def read_coverage_baseline(root: Path) -> float:
+    """The committed overall-coverage floor; it only moves up, by editing the file in a PR."""
+    path = root / COVERAGE_BASELINE
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))["overall_percent"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"{COVERAGE_BASELINE}: unreadable ({exc.__class__.__name__})") from exc
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{COVERAGE_BASELINE}: overall_percent must be a number")
+    if not 0.0 <= value <= 100.0 or round(value, 2) != value:
+        raise ValueError(f"{COVERAGE_BASELINE}: overall_percent must be 0-100, two decimals")
+    return float(value)
+
+
+def package_coverage(files: dict[str, Any], package: str) -> float | None:
+    """Percent covered (lines + branches, as coverage.py counts) of one package; None if empty."""
+    prefix = f"/{COVERAGE_PACKAGE_ROOT}/{package}/"
+    covered = total = 0
+    for name, data in files.items():
+        if prefix not in "/" + name.replace("\\", "/"):
+            continue
+        summary = data["summary"]
+        covered += summary["covered_lines"] + summary.get("covered_branches", 0)
+        total += summary["num_statements"] + summary.get("num_branches", 0)
+    return 100.0 * covered / total if total else None
+
+
 def coverage_gate(ctx: Context) -> tuple[str, str]:
-    percent = ctx.coverage_percent
-    if percent is None:
+    if ctx.coverage is None:
         return FAIL, "no coverage data: the tests gate did not pass in this run"
-    message = f"{percent:.1f}% (minimum {COVERAGE_MIN:.0f}%)"
-    return (PASS, message) if percent >= COVERAGE_MIN else (FAIL, message)
+    try:
+        baseline = read_coverage_baseline(ctx.root)
+        overall = float(ctx.coverage["totals"]["percent_covered"])
+        files = ctx.coverage["files"]
+        packages = {name: package_coverage(files, name) for name in COVERAGE_PACKAGES}
+    except ValueError as exc:
+        return FAIL, str(exc)
+    except (KeyError, TypeError) as exc:
+        return FAIL, f"malformed coverage data ({exc.__class__.__name__}: {exc})"
+    ok = overall >= COVERAGE_MIN and round(overall, 2) >= baseline
+    parts = [f"overall {overall:.2f}% (minimum {COVERAGE_MIN:.0f}%, baseline {baseline:.2f}%)"]
+    for name, percent in packages.items():
+        if percent is None:
+            parts.append(f"{name} skipped (no measured code)")
+            continue
+        ok = ok and percent >= PACKAGE_COVERAGE_MIN
+        parts.append(f"{name} {percent:.2f}% (minimum {PACKAGE_COVERAGE_MIN:.0f}%)")
+    return (PASS if ok else FAIL), "; ".join(parts)
 
 
 def docs_layout_gate(ctx: Context) -> tuple[str, str]:

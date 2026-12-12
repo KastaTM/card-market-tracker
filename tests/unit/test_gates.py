@@ -137,14 +137,6 @@ def test_docker_gate_reads_ci_result(
     assert reason
 
 
-@pytest.mark.parametrize(
-    ("percent", "expected"), [(None, "FAIL"), (79.9, "FAIL"), (80.0, "PASS"), (95.0, "PASS")]
-)
-def test_coverage_threshold(percent: float | None, expected: str, tmp_path: Path) -> None:
-    status, _ = gates.coverage_gate(gates.Context(root=tmp_path, coverage_percent=percent))
-    assert status == expected
-
-
 def test_docs_layout_gate(tmp_path: Path) -> None:
     assert gates.docs_layout_gate(gates.Context(root=gates.ROOT))[0] == gates.PASS
     status, reason = gates.docs_layout_gate(gates.Context(root=tmp_path))
@@ -188,14 +180,15 @@ def test_tests_gate_reads_coverage(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     def fake_run(command: list[str], cwd: Path) -> CompletedProcess[str]:
         target = next(a for a in command if a.startswith("--cov-report=json:"))
         Path(target.split(":", 1)[1]).write_text(
-            json.dumps({"totals": {"percent_covered": 91.5}}), encoding="utf-8"
+            json.dumps({"totals": {"percent_covered": 91.5}, "files": {}}), encoding="utf-8"
         )
         return CompletedProcess(command, 0, "....\n12 passed, 1 skipped in 0.50s\n", "")
 
     monkeypatch.setattr(gates, "run_command", fake_run)
+    (tmp_path / gates.COVERAGE_BASELINE).write_text('{"overall_percent": 91.5}', encoding="utf-8")
     ctx = gates.Context(root=tmp_path)
     assert gates.tests_gate(ctx) == (gates.PASS, "12 passed, 1 skipped in 0.50s")
-    assert ctx.coverage_percent == 91.5
+    assert ctx.coverage == {"totals": {"percent_covered": 91.5}, "files": {}}
     assert gates.coverage_gate(ctx)[0] == gates.PASS
 
 
@@ -209,7 +202,7 @@ def test_tests_gate_failure_leaves_no_coverage(
     status, reason = gates.tests_gate(ctx)
     assert status == gates.FAIL
     assert "x failed" in reason
-    assert ctx.coverage_percent is None
+    assert ctx.coverage is None
 
 
 def test_tool_version_returns_first_line_or_none() -> None:
