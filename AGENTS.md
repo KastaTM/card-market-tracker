@@ -49,7 +49,9 @@ When in doubt, use the higher lane.
   Notes: <only what the brief does not already say>
   Finish with the Increment Report (context Appendix F) and stop. Do not merge.
   ```
-- **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json`, and AC evidence. Anything not verified counts as not met.
+- **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json` (the `gates-report` check-run), and AC evidence. Anything not verified counts as not met.
+- **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
+- Update the phase fields of `docs/STATUS.md` at every Owner decision.
 - Decisions are only ACCEPTED, REWORK_REQUIRED (RW-xx) or BLOCKED (Appendix C). `PHASE CLOSED` comes only after ACCEPTED.
 - Only name models that are available right now (context §13.8).
 - Changes to `context.md` or `AGENTS.md` are proposed as a diff (Lane A) and applied only after the Owner approves.
@@ -57,6 +59,7 @@ When in doubt, use the higher lane.
 
 ## Executor rules
 - **Scope is fixed.** If the brief seems to need more, propose it in your report. Don't do it.
+- **Out-of-plan work asked by the Owner** gets a one-line "Proposed scope change" in `docs/STATUS.md`, approved by the Owner, before its PR opens.
 - **Never edit:** `docs/context.md`, `AGENTS.md`, ADRs with status Accepted, `docs/phases/*/decision.md`, or the phase-level fields of `STATUS.md`.
 - **Ask the Owner first** before: adding a dependency outside the brief, changing GitHub repo settings, or any action that can't be undone.
 - **Never read, print or commit `.env`.** Use `.env.example`.
@@ -66,8 +69,10 @@ When in doubt, use the higher lane.
 2. Write the tests first, then implement. Keep the PR small (under ~400 changed lines excluding fixtures).
 3. Run `make gates` (available from INC-00-02) until everything is PASS. A gate you didn't run is a FAIL.
 4. Independent review by a fresh-context reviewer. Until the `reviewer` subagent exists (INC-00-07), spawn a fresh subagent with: *"Review this diff against the increment brief and docs/context.md. Report defects with file:line, scope creep, missing tests and security issues. Don't fix anything."* Resolve its findings.
-5. Open the PR: Conventional Commits title, label `lane:A|B|C`, and the **Increment Report** (context Appendix F) as the body.
+   Also run `sec` on any diff under `scripts/hooks/`, `.claude/`, `.github/` or touching secrets.
+5. Open the PR: Conventional Commits title, exactly one label `lane:A|B|C` (`lane-policy` checks it), and the **Increment Report** (context Appendix F) as the body.
 6. Update your increment's row in `docs/STATUS.md` in the same PR.
+   Rework that lands after `report.md` also appends an `Addendum — RW-xx` section to it.
 7. Send the Increment Report to the Owner and **stop**. Don't merge.
 
 ## Commands

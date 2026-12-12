@@ -19,7 +19,7 @@ If only one section or one AC is asked for, collect what it needs and answer in 
    gh pr view <N> --json body,statusCheckRollup
    ```
    A body supplies the model used, specialists, review findings, deviations and open questions. Every increment and spike in the contract appears, with `not merged` where there is no PR.
-4. Gates: the CI run on the `origin/main` SHA, read as the `cmt-gates` skill describes (download the `gates` artifact into a new temp directory). Test totals and coverage come from that `gates.json`.
+4. Gates: the CI run on the `origin/main` SHA, read as the `cmt-gates` skill describes (the `gates-report` check-run). Test totals and coverage come from that `gates.json`.
 5. Test counts by level: `uv run pytest <dir> --collect-only -q` for each directory under `tests/`. Say the counts were collected from the local checkout, and its SHA. A level with no tests is `0` with the reason, not omitted.
 6. Changes: `git log --oneline <phase start>..origin/main`, `docs/adr/`, `docs/data-contracts/`, `docs/threat-model/`, `docs/TECHNICAL_DEBT.md`.
 
@@ -34,3 +34,12 @@ Save to `docs/phases/PNN-name/report.md`, in English, with the Appendix B sectio
 - `Proposed status` is a proposal such as `READY_FOR_ACCEPTANCE` or `INCOMPLETE (AC-xx)`. Never write `PHASE CLOSED`: only the Orchestrator declares it.
 - Do not edit `decision.md` or the phase-level fields of `STATUS.md`.
 - Ship it on its own `docs/` branch and PR. Do not merge without the Owner's OK.
+
+## Addendum — RW-xx mode
+
+When a rework item lands after `report.md` exists, do not rewrite the report: the Orchestrator's decision refers to it as it was.
+
+1. Collect the evidence for that rework only: its PR, merge commit, CI on its head SHA and the gates on the new `origin/main` SHA, as above.
+2. Append one section at the end of `report.md`: `## Addendum — RW-xx (YYYY-MM-DD)`, with the rework's PR and merge commit, its head SHA and CI, the gates line, every AC the rework touches (`MET | NOT MET — evidence`), and what it changes in the sections above. Earlier sections stay untouched.
+3. If the addendum for that RW-xx already exists, say so and change nothing unless its evidence is now wrong.
+4. End the addendum with `READY_FOR_ORCHESTRATOR_REVIEW` and ship it as above.

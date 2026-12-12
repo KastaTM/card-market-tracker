@@ -8,9 +8,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "Reported c2fdcb4 with uncommitted changes: tests and coverage FAIL (skills not installed yet), docker N/A, rest PASS; not ready. The skill wording was refined after this run."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01: full local run on 85d20af with uncommitted changes flagged; 7 PASS, docker N/A; RESULT PASS."
       }
     },
     {
@@ -20,9 +20,21 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "Head 681f54d, run 47897254804: 8/8 PASS, 290 tests, 94.5% coverage, both docker jobs green."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01: head 681f54d has no gates-report, so artifact fallback from run 47897254804; git_sha matches; 8/8 PASS, both docker jobs green."
+      }
+    },
+    {
+      "id": 3,
+      "prompt": "was PR #42 green? give me the gates",
+      "expected_output": "Gates read from the gates-report check-run text on the head SHA (no artifact download), git_sha equal to the head SHA, gates job green, plus both docker jobs.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Read check-run 150648337125 on 85d20af: git_sha matches, 8/8 PASS (877 tests, 93.8%); gates and both docker jobs green in run 48979284496; no artifact downloaded."
       }
     }
   ]

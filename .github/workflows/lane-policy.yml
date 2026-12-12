@@ -1,0 +1,32 @@
+name: lane-policy
+
+# P02 AC-01: exactly one lane: label; lane:A also needs the Orchestrator review
+# (label orchestrator:reviewed + an "Orchestrator review:" comment after the head commit).
+# Labels reruns it; a new push (synchronize) invalidates an earlier review.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: lane-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lane-policy:
+    name: lane-policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check lane policy
+        # Standard library only, on the runner's Python 3: no install step, no other action.
+        run: python3 scripts/lane_policy.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

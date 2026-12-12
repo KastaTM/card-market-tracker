@@ -8,9 +8,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "PRs #1-#8 with merge commits from 2b38b91 to c2fdcb4; INC-00-08 marked not merged. The skill wording was refined after this run."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01: INC-00-01..08 and SPIKE-00-01 = PRs #1-#9 with merge commits from gh; nothing unmerged; answered in chat, no file."
       }
     },
     {
@@ -20,9 +20,21 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "AC-04 MET (test_gates.py passes, main CI run 47925067805 green); AC-17 NOT MET (no skills on origin/main). The skill wording was refined after this run."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01 against origin/main 76f791c: AC-04 MET (test_failing_gate_sets_nonzero_exit), AC-17 MET (seven skills with evals), recorded-result sub-claim NOT VERIFIED."
+      }
+    },
+    {
+      "id": 3,
+      "prompt": "RW-01 landed after the P01 report.md was written; add it to the P01 report",
+      "expected_output": "Uses Addendum — RW-xx mode: earlier sections untouched; finds the existing `Addendum — RW-01` section and changes nothing unless its evidence is wrong.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Found `## Addendum — RW-01 (2026-12-12)` at report.md:196 (PR #37, merge 161dd934); changed nothing; earlier sections untouched; no file written."
       }
     }
   ]
