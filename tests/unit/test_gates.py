@@ -185,11 +185,9 @@ def test_tests_gate_reads_coverage(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         return CompletedProcess(command, 0, "....\n12 passed, 1 skipped in 0.50s\n", "")
 
     monkeypatch.setattr(gates, "run_command", fake_run)
-    (tmp_path / gates.COVERAGE_BASELINE).write_text('{"overall_percent": 91.5}', encoding="utf-8")
     ctx = gates.Context(root=tmp_path)
     assert gates.tests_gate(ctx) == (gates.PASS, "12 passed, 1 skipped in 0.50s")
     assert ctx.coverage == {"totals": {"percent_covered": 91.5}, "files": {}}
-    assert gates.coverage_gate(ctx)[0] == gates.PASS
 
 
 def test_tests_gate_failure_leaves_no_coverage(

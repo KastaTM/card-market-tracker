@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -187,16 +188,27 @@ def read_coverage_baseline(root: Path) -> float:
     return float(value)
 
 
-def package_coverage(files: dict[str, Any], package: str) -> float | None:
-    """Percent covered (lines + branches, as coverage.py counts) of one package; None if empty."""
+def package_coverage(root: Path, files: dict[str, Any], package: str) -> float | None:
+    """Percent covered (lines + branches, as coverage.py counts) of one package.
+
+    None means the package has no measured code: coverage.py reported its files with zero
+    statements. A package missing on disk, or with files on disk that the report does not
+    contain (omitted, moved, a changed path format), is an error, never a skip.
+    """
+    directory = root / COVERAGE_PACKAGE_ROOT / package
+    if not any(directory.rglob("*.py")):
+        raise ValueError(f"{package}: no Python files under {COVERAGE_PACKAGE_ROOT}/{package}/")
     prefix = f"/{COVERAGE_PACKAGE_ROOT}/{package}/"
-    covered = total = 0
+    measured = covered = total = 0
     for name, data in files.items():
         if prefix not in "/" + name.replace("\\", "/"):
             continue
+        measured += 1
         summary = data["summary"]
         covered += summary["covered_lines"] + summary.get("covered_branches", 0)
         total += summary["num_statements"] + summary.get("num_branches", 0)
+    if not measured:
+        raise ValueError(f"{package}: files on disk but none in the coverage report")
     return 100.0 * covered / total if total else None
 
 
@@ -205,20 +217,27 @@ def coverage_gate(ctx: Context) -> tuple[str, str]:
         return FAIL, "no coverage data: the tests gate did not pass in this run"
     try:
         baseline = read_coverage_baseline(ctx.root)
-        overall = float(ctx.coverage["totals"]["percent_covered"])
+        overall = ctx.coverage["totals"]["percent_covered"]
+        if isinstance(overall, bool) or not isinstance(overall, int | float):
+            raise TypeError("totals.percent_covered is not a number")
+        if not math.isfinite(overall):
+            raise TypeError("totals.percent_covered is not finite")
         files = ctx.coverage["files"]
-        packages = {name: package_coverage(files, name) for name in COVERAGE_PACKAGES}
+        if not isinstance(files, dict):
+            raise TypeError("files is not an object")
+        packages = {name: package_coverage(ctx.root, files, name) for name in COVERAGE_PACKAGES}
     except ValueError as exc:
         return FAIL, str(exc)
-    except (KeyError, TypeError) as exc:
+    except (KeyError, TypeError, AttributeError) as exc:
         return FAIL, f"malformed coverage data ({exc.__class__.__name__}: {exc})"
+    # Everything is compared at the two decimals the reason prints.
     ok = overall >= COVERAGE_MIN and round(overall, 2) >= baseline
     parts = [f"overall {overall:.2f}% (minimum {COVERAGE_MIN:.0f}%, baseline {baseline:.2f}%)"]
     for name, percent in packages.items():
         if percent is None:
             parts.append(f"{name} skipped (no measured code)")
             continue
-        ok = ok and percent >= PACKAGE_COVERAGE_MIN
+        ok = ok and round(percent, 2) >= PACKAGE_COVERAGE_MIN
         parts.append(f"{name} {percent:.2f}% (minimum {PACKAGE_COVERAGE_MIN:.0f}%)")
     return (PASS if ok else FAIL), "; ".join(parts)
 
