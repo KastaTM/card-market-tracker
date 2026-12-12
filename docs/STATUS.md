@@ -10,7 +10,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | ADR-0005, ADR-0006 Accepted (OD-08, OD-09, Owner 2026-12-12); INC-02-03 brief needs amending first (Orchestrator) |
 | INC-02-03a — Adapter framework and source health | A | merged | #48 | Split from INC-02-03 (PR #47); incl. `cmt sources enable\|disable`; migration 0004 `source_health` |
 | INC-02-03b — Client hardening, budgets and write locks | A | merged | #49 | Split from INC-02-03 (PR #47); `next_allowed_at` gate and lock-timeout category from TD-013 |
-| INC-02-04 — TCGdex on the framework + authority updates | A | in review | — | Closes TD-009, TD-010, TD-013; opens TD-015…017; migration 0005 (`updated_at` on `card_set`, `product`) |
+| INC-02-04 — TCGdex on the framework + authority updates | A | in review | #50 | Closes TD-009, TD-010, TD-013; opens TD-015…017; migration 0005 (`updated_at` on `card_set`, `product`) |
 | INC-02-05 — Market data contract v1 | A | planned | — | After OD-07 |
 | INC-02-06 — Market adapter and `cmt market fetch` | A | planned | — | |
 | INC-02-07 — Scheduler `cmt run` + container entry point | A | planned | — | Closes TD-005, TD-004 (PSC-06) |
