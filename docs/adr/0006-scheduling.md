@@ -6,61 +6,91 @@
 | Date | 2026-12-12 |
 
 ## Context
-CMT runs 24/7 on a Raspberry Pi in one container. The limits are `cpus: 0.5`, `mem_limit: 256m` and `restart: unless-stopped`, on a home network with possible power cuts ([context §8](../context.md#8-production-target-raspberry-pi)). Today the container idles with `sleep infinity` (TD-005), and nothing runs the importers except a manual `cmt` command. [Context §7](../context.md#7-technology-stack) leaves scheduling open: "APScheduler in-process, or cron", decided by an ADR.
+CMT runs 24/7 on a Raspberry Pi in one container (`cpus: 0.5`, `mem_limit: 256m`, `restart: unless-stopped`), on a home network with possible power cuts ([context §8](../context.md#8-production-target-raspberry-pi)). A Pi has no battery-backed clock unless one is added: after a power cut it boots with a stale time until NTP syncs.
 
-The scheduler must respect:
-- **ADR-0002:** SQLite in WAL mode with one writer process or serialized writes (`busy_timeout` 5 s; writers open `BEGIN IMMEDIATE`).
-- **ADR-0005:** each run goes through the adapter runner, health, budgets and `should_stop()`. A `DISABLED` source is never called. `source_health.last_attempt_at` is persisted per source.
-- **Polite polling (§8):** per-source intervals, jitter, backoff and a global concurrency limit sized for the Pi.
+Today the container idles with `sleep infinity` (TD-005). Manual commands reach the Pi through `docker compose exec`. [Context §7](../context.md#7-technology-stack) leaves scheduling open, "APScheduler in-process, or cron", decided by an ADR.
+
+Constraints:
+- **ADR-0002** (Accepted): a single writer process. `engine.py` adds `busy_timeout` 5 s and `BEGIN IMMEDIATE` for writers.
+- **ADR-0005:**
+  - every run goes through the runner, health, budgets and `check_stop()`;
+  - a `DISABLED` source is never called;
+  - `source_health` persists `last_started_at`, `last_finished_at` and `next_allowed_at` per source.
+- **§8:** per-source intervals, jitter, backoff and a global concurrency limit sized for the Pi.
 - **The P2 workload:**
   - the TCGdex catalog resync, once a day (SPIKE-02-01 proposes 04:00 UTC ± 15 min, OD-10);
-  - one market schedule that ships `DISABLED` until P3 stores observations (contract out of scope);
+  - a market schedule that ships disabled until P3 stores observations;
   - a `metrics_snapshot` log event every 15 minutes (PSC-06).
-
-  That is a handful of jobs a day, not a high-frequency queue.
 - **Contract:** no new dependency unless an accepted ADR names it and the Owner approves it (OD-09).
 
 ## Decision
-`cmt run` is a long-running process and the container `CMD`. It runs a **plain in-process loop**, standard library only (`threading`, `time`, `signal`, `tomllib`). There is no new dependency.
+`cmt run` is a long-running process and the container `CMD`. It runs a **plain in-process loop**, using only the standard library (`threading`, `time`, `signal`, `tomllib`, and `fcntl` or `msvcrt`). It adds no dependency.
 
-### Schedules from config
-- Schedules come from a TOML file:
-  - `config/schedules.toml` in the image;
-  - the path can be overridden with `CMT_SCHEDULES_FILE`.
-- The file is validated with Pydantic at start-up. An invalid file exits with `CONFIG_ERROR` before any run.
-- Each schedule maps to **exactly one** `source_id` (ADR-0005) and has:
-  - `kind`: `daily` (`at = "HH:MM"`, UTC) or `interval` (`every_seconds`, minimum 900);
+### Configuration: one file
+- `config/sources.toml` ships in the image. `CMT_SOURCES_FILE` overrides the path.
+- The file has one `[sources.<id>]` table per source, holding:
+  - its budgets (scheduled and manual, ADR-0005);
+  - an optional `[sources.<id>.schedule]` block.
+- The CLI and the scheduler both read this file, and `docs/sources/<id>.md` only documents it.
+- The file is validated with Pydantic at start-up. An invalid file, or two schedules for one `source_id`, exits with code 2 (`CONFIG_ERROR`) before any run.
+- A schedule has:
+  - `kind`: `daily` (`at = "HH:MM"`, UTC) or `interval` (`every_seconds`, at least 900);
   - `jitter_seconds`;
-  - `enabled`;
-  - its budget: `max_requests`, `max_duration_seconds`.
-- `enabled = false` (shown as `DISABLED` in `cmt sources status`) means the schedule never runs. The market schedule ships with `enabled = false`.
-- The TCGdex resync uses the OD-10 cadence once the Owner decides it.
+  - `enabled`.
+- `enabled = false` means only that the scheduler never starts this source. The source's health is unchanged, and manual CLI runs still work (ADR-0005).
+- The market schedule ships with `enabled = false`. The TCGdex resync uses the OD-10 cadence.
+
+### Start-up preconditions
+`cmt run` checks these in order. It exits with code 2 and a clear log line on any failure, before scheduling anything:
+1. The config is valid.
+2. The data directory is writable.
+3. The writer lock can be taken (below).
+4. The database exists and is at the Alembic head. If it is not, the log tells the Owner to run `cmt db upgrade`, which takes its verified backup first (P01 AC-05/AC-06). `cmt run` never migrates by itself.
+5. The clock looks synced (below).
+
+The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cmt run`.
+
+### Single writer: an exclusive writer lock
+- **Across processes.** `cmt run` holds an exclusive OS lock on `<data_dir>/cmt.writer.lock` for its whole life: `fcntl.flock` on Linux, `msvcrt.locking` on Windows for development. The OS releases it when the process dies, power loss included.
+  - Every CLI command that writes (`catalog import`, `market fetch`, `db upgrade`, `sources enable|disable`) takes the same lock for its duration.
+  - If the lock is held, the command exits with code 1 and `STORAGE_ERROR` ("another CMT writer is running; stop the service first").
+  - Read-only commands (`sources status`, `healthcheck`, `--version`) never take it.
+  - This enforces ADR-0002's single writer process instead of relying on a runbook.
+- **Inside `cmt run`.** One process-wide write lock (`threading.Lock`, owned by `infrastructure/db` next to the engine) is taken around every write transaction, unit writes and health writes alike. It is acquired with a 30 s timeout; a timeout is `STORAGE_ERROR`. Fetching and validation happen outside it, so two runs fetch in parallel but never write at the same time.
 
 ### Per-source interval and jitter
-- The next run is the next due time (the next `at`, or the previous due + `every_seconds`) plus a uniform offset in `[−jitter_seconds, +jitter_seconds]`. The offset is drawn again for every run, from an injectable random source.
-- Jitter is **bounded**: config validation rejects `jitter_seconds` above 15 minutes or above a quarter of the interval.
+- **Due times.** A `daily` schedule is due at each `at`. An `interval` schedule is due at `anchor + k × every_seconds`, anchored at `00:00 UTC` of 2026-01-01 so that due times survive restarts.
+- **Run time.** A run starts at its due time plus a uniform offset in `[−jitter_seconds, +jitter_seconds]`, drawn fresh each time from an injectable random source.
+- **Bounds.** Jitter is bounded: validation rejects `jitter_seconds` above 15 minutes or above a quarter of the interval.
+- **Deferral.** A source with `next_allowed_at` in the future (a long `Retry-After`, ADR-0005) is deferred to that time.
 
 ### Global concurrency limit
 - Runs execute in a `ThreadPoolExecutor` with `max_concurrent_runs` workers: default **2**, maximum 4. The main thread only schedules.
-- Sources are network-bound, at about 1 request/s each by their client policy. Two workers let a 45-minute catalog run and a short run overlap, within 0.5 CPU and 256 MB.
-- The same schedule never runs twice at once. If it is still running when due, the new run is skipped and logged as `schedule.skipped_overlap`.
+- Sources are network-bound, at about 1 request/s per host (ADR-0005 shares one limiter per host). Two workers let a 45-minute catalog run and a short run overlap, within 0.5 CPU and 256 MB.
+- The same source never runs twice at once. A due run whose source is still running is skipped and logged as `schedule.skipped_overlap`, with that run's `run_id`.
 
-### Single writer and serialized writes
-- All writes in the process go through one process-wide **write lock** (`threading.Lock`), taken by the unit of work around each write transaction. Network fetches and validation happen outside the lock, so two runs fetch in parallel but never write at the same time.
-- A manual `cmt` command started while `cmt run` is running is a second process. ADR-0002's `busy_timeout` and `BEGIN IMMEDIATE` handle that: a unit that cannot get the lock in 5 s fails with `STORAGE_ERROR`, and its rerun is safe (ADR-0005 idempotency). The runbook says to stop the service for a full manual import.
+### Clock after power loss
+- **Waking.** The loop never sleeps for a precomputed duration. It wakes at least every 60 s and recomputes due times from the UTC wall clock, so a clock jump after NTP sync is picked up within a minute.
+- **Clock check.** At start-up, if the wall clock is earlier than the latest `source_health.updated_at`, the clock is treated as not synced. The scheduler logs `scheduler.clock_not_synced` and waits, rechecking every 60 s. It starts runs only once the clock passes that time, which keeps stale timestamps out of the database.
+- **Budgets.** Run durations and budgets use the monotonic clock (ADR-0005), never the wall clock.
 
 ### Missed runs after downtime or power loss
-- At start-up, for each enabled schedule, the scheduler compares the latest due time before *now* with `source_health.last_attempt_at`.
-- If an attempt is missing, it runs **once**, 60 s after start-up plus that schedule's jitter. This coalesces any number of missed runs into one, and never catches up run by run. Otherwise the next due time applies.
-- A source with no health row (first deploy) starts at its next due time, not at once.
-- `last_attempt_at` is written when a run ends (ADR-0005 step 5). A run cut by power loss is therefore seen as missed and rerun after the restart. That is safe because writes are per unit and idempotent.
+- **Interrupted runs.** At start-up, a source whose `last_started_at` is later than its `last_finished_at` (or has no finish) was interrupted: a crash, an OOM kill or a power loss.
+  - The scheduler records that run as `FAILED` with `INTERNAL_ERROR` and reason `interrupted`, setting `last_finished_at` to now.
+  - It does **not** rerun it before the next due time. This stops crash loops: a run that kills the process under `restart: unless-stopped` is retried once a day, not every minute.
+- **Missed runs.** For each enabled schedule, the latest due time `D` before now counts as done if `last_started_at ≥ D − jitter_seconds`. A run that started early, on a negative offset, is not repeated.
+  - If `D` is not done, the schedule runs **once**, 60 s after start-up plus an offset in `[0, +jitter_seconds]`. Any number of missed runs collapse into that one, and they are never caught up run by run.
+- **First start.** A source with no health row starts at its next due time.
+- **No retry.** There is no retry within a due period in P2. A failed daily run waits for the next day (Owner question below).
 
 ### Graceful shutdown
-- SIGTERM or SIGINT sets a stop event. The loop stops starting runs, and every running run sees `should_stop()` at its next check, between requests and between units.
-- A unit transaction in progress either commits or rolls back; it is never left half-written (SQLite WAL atomicity).
-- A run stopped this way ends as `ABORTED_SHUTDOWN`. It does **not** count as a source failure and does not update `last_attempt_at`, so the missed-run policy reruns it after the restart.
-- The process waits up to `shutdown_grace_seconds` (default 20 s) for running runs, then exits 0. If runs are still alive after the grace, it logs `scheduler.shutdown.forced` and exits 1.
-- Compose sets `stop_grace_period: 30s`, above the grace.
+- **Stop event.** SIGTERM or SIGINT sets one stop event. The loop stops starting runs, and every running run sees it at its next `check_stop()` or wait. Every backoff, `Retry-After` and minimum-interval wait waits on this event (ADR-0005), so no run sleeps through a shutdown.
+- **Transactions.** A unit transaction in progress either commits or rolls back; it is never left half-written (SQLite WAL atomicity).
+- **Outcome.** A run stopped this way ends `ABORTED_SHUTDOWN`. It does not count as a failure and does not write `last_finished_at`, so after the restart it shows as interrupted. Interrupted runs are not rerun before their next due time, so a run cut by `docker compose restart` waits for its next due time.
+- **Grace period.** The process waits up to `shutdown_grace_seconds` (default 20 s) for running runs.
+  - If they finish, it exits 0.
+  - If not, it logs `scheduler.shutdown.forced`, flushes the log handlers and calls `os._exit(1)`. A plain `sys.exit` would block, because the interpreter joins worker threads at exit.
+- **Compose.** Compose sets `stop_grace_period: 30s`, above the grace period.
 
 ### Built-in jobs
 The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same loop. It runs no adapter, takes no worker slot and writes nothing to the database.
@@ -74,9 +104,9 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
     - pulls in `tzlocal`;
     - maintained, but the 4.x rewrite has stayed pre-release for a long time, a future migration risk.
   - Why not chosen:
-    - we would still write the write lock, the `DISABLED` gate, budgets and graceful shutdown;
-    - missed-run detection after a power loss needs a persistent job store, and its SQLAlchemy job store would be a second writer and a second schema in our SQLite file. With the memory store, the missed-run logic is ours anyway;
-    - the P2 needs (one daily job, one disabled job, one 15-minute internal job) fit in about 150 lines of tested standard-library code.
+    - we would still write the writer lock, the `DISABLED` gate, budgets, the clock check, interrupted-run handling and graceful shutdown;
+    - persistent misfire detection needs its SQLAlchemy job store, which writes outside our unit of work and write lock and adds a second schema to our SQLite file. With the memory store, the missed-run logic is ours anyway;
+    - the P2 needs (one daily job, one disabled job, one 15-minute internal job) fit in about 200 lines of tested standard-library code.
 - **cron (in the container or on the Pi host).**
   - Pros: no long-running process, and each run is a fresh process.
   - Cons:
@@ -86,28 +116,33 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
     - runs missed during a power cut are lost without `anacron`;
     - the in-process metrics needed for PSC-06's `metrics_snapshot` disappear between runs;
     - TD-005 expects the container `CMD` to become the scheduler.
-- **A plain in-process loop (chosen).** No dependency. Every rule (write lock, health gate, budgets, missed runs, shutdown) is in our code and tested with a fake clock. The cost is that we own the code: about 150 lines plus tests, in INC-02-07.
+- **A plain in-process loop (chosen).** No dependency. Every rule is in our code and tested with a fake clock: writer lock, health gate, budgets, clock check, missed and interrupted runs, shutdown. The cost is owning that code, in INC-02-07.
+- **Relax ADR-0002 so a manual command can write while the service runs.** Rejected: it would supersede an Accepted ADR to save one `docker compose stop`. The writer lock keeps the rule and makes it enforceable.
 - **An `asyncio` event loop.** Rejected for the same reason as in ADR-0005: the client and the database layer are synchronous.
 
 ## Consequences
 - Easier:
-  - one process and one container;
-  - the CI arm64 smoke can start `cmt run` and check `cmt healthcheck` (AC-11);
-  - schedules are reviewed as a committed file;
+  - one process, one container, one config file;
+  - the CI arm64 smoke can run `cmt db upgrade`, start `cmt run` and check `cmt healthcheck` (AC-11);
   - the scheduler is unit-tested with a fake clock, a seeded random source and fake adapters.
 - Harder:
-  - cron expressions are not supported: only `daily` and `interval`. A new kind is a code change;
-  - we maintain the loop, signal handling and shutdown ourselves;
-  - a manual write command while the service runs can hit `STORAGE_ERROR`, which the runbook covers.
-- Follow-up (INC-02-07):
-  - `cmt run`, `config/schedules.toml`, the write lock in the unit of work;
-  - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005) and Compose `stop_grace_period: 30s`;
-  - `metrics_snapshot` (closes TD-004);
-  - the tests named in AC-11, and a runbook note on manual imports.
+  - cron expressions are not supported, only `daily` and `interval`, so a new kind is a code change;
+  - we maintain the loop, signals, the writer lock and shutdown ourselves;
+  - the Owner must stop the service before a manual write command (`docker compose stop`, run the command, `docker compose start`). The command says so when it refuses.
+- Follow-up:
+  - INC-02-03: the writer lock is taken by the CLI write commands that exist then;
+  - INC-02-07:
+    - `cmt run` and its start-up checks, and `config/sources.toml` schedules;
+    - the in-process write lock;
+    - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005), and Compose `stop_grace_period: 30s`;
+    - `metrics_snapshot` (closes TD-004);
+    - the AC-11 tests;
+    - a runbook note on manual imports and the first deployment.
 
 ## Revisit conditions
-- A source needs a schedule that `daily` or `interval` cannot express (for example weekday-only or several times a day at fixed hours). Then add a kind, or reconsider APScheduler.
+- A source needs a schedule that `daily` or `interval` cannot express. Then add a kind, or reconsider APScheduler.
 - More than 10 schedules, or any schedule more often than every 15 minutes.
-- Peak RSS of `cmt run` above 200 MB, or CPU throttling visible on the Pi. Then lower `max_concurrent_runs` or split work.
-- A crash loop: a run that kills the process is rerun at every start-up by the missed-run policy. If that happens twice in production logs, add a "started but not finished" marker and a cool-down.
-- `STORAGE_ERROR` from lock contention appears in normal operation, not only during manual imports.
+- Peak RSS of `cmt run` above 200 MB, or CPU throttling visible on the Pi. Then lower `max_concurrent_runs` or split the work.
+- An interrupted run (`reason: interrupted`) shows up in production logs more than once a month. Then look for the cause (OOM, power) before adding retries.
+- The Owner wants failed daily runs retried within the day (an Owner question at OD-09).
+- `cmt healthcheck` reports healthy while the scheduler loop is dead. Then add a heartbeat file that the loop writes and the healthcheck reads.
