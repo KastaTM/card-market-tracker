@@ -11,7 +11,6 @@ import pytest
 from card_market_tracker.infrastructure.sources.tcgdex.contract import (
     EmptyResult,
     InvalidPayload,
-    id_path_segment,
     parse_card,
     parse_set,
     parse_set_list,
@@ -173,13 +172,6 @@ def test_violation_message_carries_no_input_values() -> None:
     message = str(error.value)
     assert "SENSITIVE-VALUE" not in message
     assert "0.cardCount.total: int_type" in message
-
-
-@pytest.mark.parametrize(("raw", "segment"), [("exu-!", "exu-%21"), ("exu-%3F", "exu-%253F")])
-def test_unown_ids_are_accepted_and_encoded(raw: str, segment: str) -> None:
-    payload = fixture("card-me06-001-en.json").decode().replace('"me06-001"', f'"{raw}"', 1)
-    assert parse_card(payload).id == raw
-    assert id_path_segment(raw) == segment
 
 
 def test_set_with_empty_cards_is_allowed_when_asked() -> None:

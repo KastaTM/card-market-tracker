@@ -1,0 +1,20 @@
+{
+  "id": "basep",
+  "name": "Wizards Black Star Promos",
+  "releaseDate": "1999-07-01",
+  "serie": {
+    "id": "base",
+    "name": "Base"
+  },
+  "cards": [
+    {
+      "id": "basep-1",
+      "localId": "1",
+      "name": "Pikachu"
+    }
+  ],
+  "cardCount": {
+    "total": 1,
+    "official": 1
+  }
+}

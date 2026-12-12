@@ -1,0 +1,16 @@
+{
+  "id": "exu-%3F",
+  "localId": "%3F",
+  "name": "Unown",
+  "rarity": "Rare",
+  "set": {
+    "id": "exu",
+    "name": "Unseen Forces Unown Collection"
+  },
+  "variants": {
+    "normal": false,
+    "reverse": false,
+    "holo": true,
+    "firstEdition": false
+  }
+}

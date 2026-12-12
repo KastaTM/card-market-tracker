@@ -1,0 +1,20 @@
+{
+  "id": "A1",
+  "name": "Genetic Apex",
+  "releaseDate": "2024-10-30",
+  "serie": {
+    "id": "tcgp",
+    "name": "Pokémon TCG Pocket"
+  },
+  "cards": [
+    {
+      "id": "A1-001",
+      "localId": "001",
+      "name": "Bulbasaur"
+    }
+  ],
+  "cardCount": {
+    "total": 1,
+    "official": 1
+  }
+}

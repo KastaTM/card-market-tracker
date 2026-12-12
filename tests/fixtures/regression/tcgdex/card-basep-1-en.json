@@ -1,0 +1,16 @@
+{
+  "id": "basep-1",
+  "localId": "1",
+  "name": "Pikachu",
+  "rarity": "Common",
+  "set": {
+    "id": "basep",
+    "name": "Wizards Black Star Promos"
+  },
+  "variants": {
+    "normal": true,
+    "reverse": false,
+    "holo": false,
+    "firstEdition": false
+  }
+}
