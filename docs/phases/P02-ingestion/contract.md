@@ -42,8 +42,8 @@ Every source runs through one isolated, health-tracked, polite adapter framework
 | ID | Decision | Input | Needed before |
 |---|---|---|---|
 | OD-07 | First market-price source | SPIKE-02-01 findings (options only) | INC-02-05 |
-| OD-08 | Accept ADR-0005 (adapter architecture and source health) | INC-02-02 PR | INC-02-03 |
-| OD-09 | Accept ADR-0006 (scheduling), including any scheduler dependency it proposes | INC-02-02 PR | INC-02-07 |
+| OD-08 | Accept ADR-0005 (adapter architecture and source health) | INC-02-02 PR | INC-02-03a |
+| OD-09 | Accept ADR-0006 (scheduling), including any scheduler dependency it proposes | INC-02-02 PR | INC-02-03a, INC-02-03b, INC-02-07 |
 | OD-10 | Polling cadence per P2 source (Q5) | SPIKE-02-01 proposal, recorded in `docs/sources/<id>.md` | INC-02-07 |
 
 **If SPIKE-02-01 finds no `ALLOWED` EUR market source**, INC-02-05 and INC-02-06 are `BLOCKED` (reason: Q1 unresolved; unblock: an `ALLOWED` source or an Owner-approved contract change). The phase cannot close without them except by an Owner-approved contract amendment.
@@ -115,13 +115,14 @@ Order = dependency order. Briefs in `increments.md`.
 | INC-02-08 | Per-package coverage gate (PSC-01) | A (CI / gates) | AC-13 | INC-02-01 |
 | SPIKE-02-01 | Market-price source assessment + cadence (Q1, Q5) | C (docs only) | AC-03 | — |
 | INC-02-02 | ADR-0005 adapter architecture + ADR-0006 scheduling | A (ADRs) | AC-04, AC-05 | SPIKE-02-01 |
-| INC-02-03 | Adapter framework and source health | A (schema, network behaviour) | AC-06, AC-07, AC-12 (part) | INC-02-02, INC-02-08, OD-08 |
-| INC-02-04 | TCGdex on the framework + authority updates | A (identity/matching rules) | AC-08, AC-12 (part) | INC-02-03 |
-| INC-02-05 | Market data contract v1 | A (new data contract) | AC-09 | INC-02-03, OD-07 |
-| INC-02-06 | Market adapter and `cmt market fetch` | A (mapping, network client) | AC-10, AC-12 (part) | INC-02-05 |
+| INC-02-03a | Adapter framework and source health | A (schema, Docker, network behaviour) | AC-06 (part), AC-07, AC-12 (part) | INC-02-02, INC-02-08, OD-08, OD-09 |
+| INC-02-03b | Client hardening, budgets and write locks | A (network behaviour, concurrency) | AC-06 (part), AC-12 (part) | INC-02-03a, OD-09 |
+| INC-02-04 | TCGdex on the framework + authority updates | A (identity/matching rules) | AC-08, AC-12 (part) | INC-02-03b |
+| INC-02-05 | Market data contract v1 | A (new data contract) | AC-09 | INC-02-03a, OD-07 |
+| INC-02-06 | Market adapter and `cmt market fetch` | A (mapping, network client) | AC-10, AC-12 (part) | INC-02-05, INC-02-03b |
 | INC-02-07 | Scheduler `cmt run` + container entry point | A (Docker, CI, dependency if any) | AC-11, AC-12 (part) | INC-02-04, OD-09, OD-10 |
 
-SPIKE-02-01 and INC-02-01 can run in parallel. INC-02-08 merges before INC-02-03, the first increment with new `normalization/` or `observations/` code.
+SPIKE-02-01 and INC-02-01 can run in parallel. INC-02-08 merges before INC-02-03a, the first increment with new `normalization/` or `observations/` code. INC-02-03 is split into INC-02-03a and INC-02-03b (brief amendment of 2026-12-12, from the PR #46 Orchestrator review; adds one increment).
 
 ## Spikes
 - **SPIKE-02-01** — *Which legitimate sources give EUR market reference prices (§5.5 types) for singles and sealed, with terms that allow storing the history, and what polling cadence fits each P2 source and the Pi?* · timebox 3 h · output: `docs/sources/<id>.md` per candidate + `spike-02-01-findings.md` (AC-03). Options only; the Owner decides OD-07 and OD-10.
@@ -143,7 +144,7 @@ Threat-model rows (`docs/threat-model/THREAT_MODEL.md`):
 - **Sources / ToS:** no market adapter before an `ALLOWED` verdict that covers storing history (AC-03); polite cadence (OD-10); a source that blocks access is marked `DISABLED`, never worked around (§10).
 - **Agent tooling / CI:** `lane-policy` and `gates-report` change workflows: SHA-pinned actions only, least-privilege tokens; the `checks: write` permission for `gates-report` is limited to that job; `sec` review required. Residual risk: the review comment and label can be added by any account with write access (single-user repo, accepted).
 - **Database:** one reversible migration (health), verified backup first.
-- Every increment is Lane A except SPIKE-02-01: gates + `reviewer` + `arq` (ADRs, schema, mapping) + `sec` (INC-02-01, INC-02-03, INC-02-06, INC-02-07) + Orchestrator review comment + Owner approval. From O-1 on, `lane-policy` enforces the review.
+- Every increment is Lane A except SPIKE-02-01: gates + `reviewer` + `arq` (ADRs, schema, mapping) + `sec` (INC-02-01, INC-02-03a, INC-02-03b, INC-02-06, INC-02-07) + Orchestrator review comment + Owner approval. From O-1 on, `lane-policy` enforces the review.
 
 ## Mandatory quality gates (§13.9)
 | Gate | P2 rule |
@@ -171,7 +172,8 @@ Docs: ADR-0005, ADR-0006, `docs/sources/<market candidates>.md`, `docs/data-cont
 | INC-02-01 | Claude Sonnet 5.5 · medium | CI and tooling (`sre`-type work); `sec` review on Opus |
 | SPIKE-02-01 | Claude Opus 5.5 · high | ToS / licence reading; untrusted web content |
 | INC-02-02 | Claude Opus 5.5 · high | Two architecture ADRs (`arq`) |
-| INC-02-03 | Claude Sonnet 5.5 · medium | Framework per an accepted ADR; health tests by `qa` |
+| INC-02-03a | Claude Sonnet 5.5 · medium | Framework per an accepted ADR; health tests by `qa` |
+| INC-02-03b | Claude Sonnet 5.5 · medium | Client and locks per accepted ADRs; `sec` review |
 | INC-02-04 | Claude Opus 5.5 · high | Touches ADR-0004 authority rules |
 | INC-02-05 | Claude Sonnet 5.5 · medium | Contract, models, fixtures |
 | INC-02-06 | Claude Sonnet 5.5 · medium | Adapter and normalization; mapping tests by `qa`; `sec` review |
