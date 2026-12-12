@@ -45,12 +45,13 @@ Constraints:
 `cmt run` checks these in order, before it takes the writer lock or schedules anything:
 1. The config is valid.
 2. The data directory is writable.
-3. The clock looks synced (below).
+3. The clock looks synced (below). If `source_health` does not exist yet (before the first `cmt db upgrade`), this check passes.
 4. The database exists and is at the Alembic head. `cmt run` never migrates by itself: `cmt db upgrade` takes its verified backup first (P01 AC-05/AC-06).
 5. The writer lock can be taken (below).
 
 **On a failed check, `cmt run` does not exit.** Exiting would make `restart: unless-stopped` restart it in a loop.
 - It stays up in a not-ready wait: it runs nothing, does not hold the writer lock, logs `scheduler.not_ready` at ERROR with the reason every 5 minutes, and rechecks every 60 s.
+- In P2, `cmt healthcheck` still reports healthy during this wait, because it checks only the data directory. The ERROR logs are the signal. The heartbeat in "Revisit conditions" would close this gap.
 - The Owner can therefore fix the cause from outside, for example by running `cmt db upgrade` (sequence below).
 
 The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cmt run`.
@@ -151,7 +152,7 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
     - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005), and Compose `stop_grace_period: 45s`;
     - `metrics_snapshot` (closes TD-004);
     - the AC-11 tests;
-    - a runbook note on manual imports and the first deployment.
+    - a runbook note on manual imports, the first deployment, and avoiding restarts around a daily due time (an aborted run waits for its next due time).
 
 ## Revisit conditions
 - A source needs a schedule that `daily` or `interval` cannot express. Then add a kind, or reconsider APScheduler.

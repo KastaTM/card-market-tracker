@@ -115,8 +115,8 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
   - If it exceeds **300 s**, or the time budget left, the run stops with `RATE_LIMITED`.
   - The source is then deferred until `next_allowed_at = now + min(Retry-After, 24 h)`, a persisted column, so a restart does not ignore it. A longer value is capped and logged, because the header is untrusted input.
   - A successful run clears `next_allowed_at`. The CLI respects it too, exiting 1 with `RATE_LIMITED`.
-- Backoff delays are also cut short to the time budget left: a delay longer than that ends the run with `BUDGET_EXCEEDED`.
   - `SourceRequestError` gains `retry_after` (INC-02-03).
+- A backoff delay longer than the time budget left is not waited: the run ends with `BUDGET_EXCEEDED`.
 - **Every wait is interruptible.** Backoff, `Retry-After` and the client's minimum interval all wait on the run's stop event, never `time.sleep`. A SIGTERM ends a wait at once (ADR-0006).
 - Metrics:
   - every attempt and every redirect hop counts toward the request budget;
@@ -157,8 +157,8 @@ States are exactly `HEALTHY`, `DEGRADED`, `FAILED`, `DISABLED`. A source with no
 - Every failure category counts toward the counter, including `STORAGE_ERROR` and `INTERNAL_ERROR`. Health answers "is collection from this source working?". The event carries the category, so P6 can route CMT-side faults differently.
 - **Recovery** is automatic for `DEGRADED` and `FAILED`: their schedules keep running, and one successful run returns the source to `HEALTHY`.
 - **`DISABLED` is a database state, never a config flag.** It is left only by `cmt sources enable <id>`, never automatically (§10).
-  - The command is proposed for INC-02-03: a scope change, decided by the Owner with OD-08.
-  - **If the Owner rejects it**, P2 has no automatic `DISABLED`. `ACCESS_BLOCKED` then only counts as a failure (`DEGRADED`, then `FAILED` with `ADAPTER_FAILING`), so no state is reached that P2 cannot leave.
+  - The command is **part of this decision**: accepting this ADR (OD-08) approves `cmt sources enable|disable <id>` as INC-02-03 scope, recorded as a proposed scope change in `docs/STATUS.md`.
+  - There is no fallback without it, because §10 requires a source that blocks access to be marked `DISABLED`. If the Owner does not want the command, this ADR goes back to `Proposed` with a different exit from `DISABLED`.
 - **Disabling a schedule is a different thing.** A schedule's `enabled = false` (ADR-0006) only stops the scheduler from starting runs. The source stays `HEALTHY`, and manual CLI runs still work. AC-10's live `cmt market fetch` runs while the market schedule ships disabled (AC-11). `cmt sources status` shows the health state and the schedule flag as separate fields.
 - System events are logged with event names `system.<TYPE>` and a `system_event` field. They never use a §5.6 market or discovery type, and nothing is delivered in P2 (delivery is P6).
 

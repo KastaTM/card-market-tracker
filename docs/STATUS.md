@@ -16,7 +16,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 
 P01 increments and evidence: docs/phases/P01-catalog/report.md (incl. RW-01 addendum) and decision.md. P00: docs/phases/P00-foundation/.
 
-Proposed scope change (INC-02-02, Owner decision with OD-08): add `cmt sources enable|disable <id>` to INC-02-03; without it ADR-0005 drops the automatic `DISABLED` on access block.
+Proposed scope change (INC-02-02, decided with OD-08): add `cmt sources enable|disable <id>` to INC-02-03; ADR-0005 needs it to leave `DISABLED` (context §10).
 
 Open rework: none
 Blockers / waiting on Owner: O-1 after INC-02-01; OD-07…OD-10 during the phase; PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.
