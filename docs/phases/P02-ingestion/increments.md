@@ -37,7 +37,7 @@ After INC-02-01 merges, the Owner adds `lane-policy` to the required status chec
 
 ```
 INC-02-08 — Per-package coverage gate (PSC-01)     Lane: A (CI / gates)
-Covers: AC-13      Depends on: INC-02-01      Merge before: INC-02-03
+Covers: AC-13      Depends on: INC-02-01      Merge before: INC-02-03a
 ```
 **Change:** `scripts/gates.py` coverage gate: ≥ 90 % per package for `catalog/`, `normalization/`, `observations/` (an empty package is skipped and named in the reason), plus ≥ 80 % overall; overall coverage must not drop below `coverage-baseline.json` (committed, two decimals). The gate never lowers the baseline; a PR raises it only by editing the file, which `reviewer` checks. `gates.json` coverage reason lists each package. Close TD-002 in `TECHNICAL_DEBT.md`.
 **Tests:** `test_coverage_gate_per_package` (a package at 89.9 % fails), `test_coverage_gate_no_regression` (below baseline fails, equal passes).
@@ -75,16 +75,32 @@ Covers: AC-04, AC-05      Depends on: SPIKE-02-01
 
 ---
 
-## INC-02-03
+## INC-02-03a
+
+Split from INC-02-03 (amendment of 2026-12-12, from the PR #46 Orchestrator review): (a) framework and health, (b) client hardening and locks.
 
 ```
-INC-02-03 — Adapter framework and source health     Lane: A (schema, network behaviour)
-Covers: AC-06, AC-07, AC-12 (part)      Depends on: INC-02-02, INC-02-08, OD-08
+INC-02-03a — Adapter framework and source health     Lane: A (schema, Docker, network behaviour)
+Covers: AC-06 (part), AC-07, AC-12 (part)      Depends on: INC-02-02, INC-02-08, OD-08, OD-09
 ```
-**Change:** per ADR-0005: the adapter interface and runner in `infrastructure/sources/`; retry with backoff, bounded jitter and `Retry-After`; request and time budgets; zero-items rule; isolation. A reversible migration for source health (state, consecutive failures, last success, last failure category, timestamps) and its model; transitions per ADR-0005; system-health events (`ADAPTER_FAILING`, `SOURCE_DEGRADED`) as structured log events in the system family; the five collector metrics; `cmt sources status` (JSON). ARCHITECTURE section; threat-model "External responses" row.
-**Tests:** the AC-06 and AC-07 test names, with fake adapters and a fixed clock and seed; migration round-trip. Health-transition tests written by `qa`.
-**Review:** `reviewer` + `arq` (migration) + `sec` (network behaviour).
-**Out of scope:** porting TCGdex (INC-02-04); the scheduler (INC-02-07); alert delivery.
+**Change:** per ADR-0005: the adapter interface, `RunContext`, `RunOutcome`, `StopReason` and the runner in `infrastructure/sources/`; zero-items rule; isolation; the `DISABLED` gate (no request). `config/sources.toml` loading, with the ADR-0006 missing-or-invalid-file behaviour (`CONFIG_ERROR`, exit 2), and `COPY config/` in the `Dockerfile`. A reversible migration for `source_health` (state, consecutive failures, last success, last failure category, `next_allowed_at`, timestamps) and its model; transitions per ADR-0005, incl. 2 consecutive `ACCESS_BLOCKED` → `DISABLED`; system events `SOURCE_DEGRADED`, `ADAPTER_FAILING`, `SOURCE_RECOVERED`, `SOURCE_DISABLED`, `SOURCE_ENABLED` in the system family; `ErrorCategory.ACCESS_BLOCKED` and `BUDGET_EXCEEDED`; the five collector metrics; `cmt sources status` (JSON, health state and schedule flag as separate fields); `cmt sources enable|disable <id>` (approved scope change; `enable` clears `next_allowed_at`). Health is written through one function that INC-02-03b puts under the write lock. ARCHITECTURE: framework and health section, plus the `ACCESS_BLOCKED` and `BUDGET_EXCEEDED` rows in the `ErrorCategory` table.
+**Tests:** `test_adapter_failure_is_isolated`, `test_zero_items_is_failure`, `test_disabled_source_makes_no_request`; the AC-07 test names; CLI tests for `sources enable|disable` and a missing `config/sources.toml`; migration round-trip. Fake adapters, fixed clock. Health-transition tests written by `qa`.
+**Review:** `reviewer` + `arq` (migration) + `sec` (Dockerfile, health gate).
+**Out of scope:** `BudgetedClient`, retries, budgets and `SourceClient` changes (INC-02-03b); porting TCGdex (INC-02-04); the scheduler (INC-02-07); alert delivery.
+**Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-03b
+
+```
+INC-02-03b — Client hardening, budgets and write locks     Lane: A (network behaviour, concurrency)
+Covers: AC-06 (part), AC-12 (part)      Depends on: INC-02-03a, OD-09
+```
+**Change:** per ADR-0005: `BudgetedClient` wrapping each adapter's `SourceClient` (retry with backoff, bounded jitter and `Retry-After`, at most 3 attempts, request and time budgets checked before each attempt, `check_stop()`, stop with `BUDGET_EXCEEDED`); `SourceClient` hardening (30 s total deadline per request, interruptible minimum interval, shared per-host limiter, `retry_after` on `SourceRequestError`); `adapter_duration_seconds` buckets extended to 1 h. Per ADR-0006: the in-process write lock (health writes go under it) and the writer lock file taken by the CLI write commands that exist then. Threat-model "External responses" row → `implemented (P2)`.
+**Tests:** `test_retry_backoff_with_jitter` (fixed clock and seed), `test_retry_after_is_honoured`, `test_budget_stops_run`; per-host limiter shared by two clients; total deadline; writer lock refusal; every P01 HTTP-client test still green.
+**Review:** `reviewer` + `sec` (network behaviour, locks).
+**Out of scope:** porting TCGdex (INC-02-04); `cmt run` and its start-up checks (INC-02-07); alert delivery.
 **Done when:** gates PASS · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
 
 ---
@@ -93,7 +109,7 @@ Covers: AC-06, AC-07, AC-12 (part)      Depends on: INC-02-02, INC-02-08, OD-08
 
 ```
 INC-02-04 — TCGdex on the framework + authority updates     Lane: A (identity/matching rules)
-Covers: AC-08, AC-12 (part)      Depends on: INC-02-03
+Covers: AC-08, AC-12 (part)      Depends on: INC-02-03b
 ```
 **Change:** the TCGdex catalog import becomes an adapter on the framework (backoff, budgets, health); CLI behaviour and P01 tests unchanged. `CatalogService` applies authority updates per ADR-0004 (TD-009): name, rarity, release date, MSRP from the entity's authority source only; `updated_at` only on a real change. Close TD-009 and TD-010 in `TECHNICAL_DEBT.md`.
 **Tests:** every P01 catalog test unchanged and green; `test_authority_updates_non_key_attributes`, `test_non_authority_never_updates`, `test_updated_at_only_on_real_change` (written by `qa`).
@@ -107,7 +123,7 @@ Covers: AC-08, AC-12 (part)      Depends on: INC-02-03
 
 ```
 INC-02-05 — Market data contract v1     Lane: A (new data contract)
-Covers: AC-09      Depends on: INC-02-03, OD-07
+Covers: AC-09      Depends on: INC-02-03a, OD-07
 ```
 **Change:** `docs/data-contracts/market-<id>-v1.md` from TEMPLATE, registered in the README; Pydantic ingestion models for the OD-07 source (`Decimal` prices, ISO-4217 currency, §5.5 price type, VAT flag from the source doc); fixtures in `tests/fixtures/market/<id>/` (normal, missing field, malformed, empty, pagination if any, non-EUR currency, absurd price), small and sanitized.
 **Tests:** `tests/contract/test_market_<id>_contract.py`; `test_price_is_decimal_with_currency`.
@@ -121,7 +137,7 @@ Covers: AC-09      Depends on: INC-02-03, OD-07
 
 ```
 INC-02-06 — Market adapter and cmt market fetch     Lane: A (mapping, network client)
-Covers: AC-10, AC-12 (part)      Depends on: INC-02-05
+Covers: AC-10, AC-12 (part)      Depends on: INC-02-05, INC-02-03b
 ```
 **Change:** the market adapter on the framework, using the existing HTTP client limits; mapping of market products to canonical products through `external_id_mapping` and ADR-0004 (unmatched → candidate queue); normalization into observation domain objects in `observations/` (not persisted); `cmt market fetch --source <id> [--set <code>]` with counts in the log. Source document updated. One live fetch of one set, summary in the report.
 **Tests:** the AC-10 test names; mapping and normalization tests written by `qa`; no network in tests.
@@ -137,7 +153,7 @@ Covers: AC-10, AC-12 (part)      Depends on: INC-02-05
 INC-02-07 — Scheduler cmt run + container entry point     Lane: A (Docker, CI, dependency if any)
 Covers: AC-11, AC-12 (part)      Depends on: INC-02-04, OD-09, OD-10
 ```
-**Change:** `cmt run` per ADR-0006: schedules from config with per-source interval and bounded jitter, global concurrency limit, serialized writes, clean SIGTERM, `DISABLED` schedules skipped; the TCGdex resync at the OD-10 cadence; the market schedule present but `DISABLED`. `Dockerfile` `CMD` becomes `cmt run` (closes TD-005); the CI arm64 smoke starts it and checks `cmt healthcheck`. A `metrics_snapshot` log event every 15 minutes with every §6.6 counter (PSC-06, closes TD-004). Final ARCHITECTURE, threat-model and TECHNICAL_DEBT updates (AC-12).
+**Change:** `cmt run` per ADR-0006: schedules from config with per-source interval and bounded jitter, global concurrency limit, serialized writes, clean SIGTERM, `DISABLED` schedules skipped; the TCGdex resync at the OD-10 cadence; the market schedule present with `enabled = false` (the AC-11 "schedule flagged `DISABLED`"; the source health state stays separate, ADR-0005). `Dockerfile` `CMD` becomes `cmt run` (closes TD-005); the CI arm64 smoke starts it, asserts the scheduler left the not-ready wait (no `scheduler.not_ready` after start-up; `cmt healthcheck` stays healthy throughout) and checks `cmt healthcheck`. A `metrics_snapshot` log event every 15 minutes with every §6.6 counter (PSC-06, closes TD-004). Final ARCHITECTURE, threat-model and TECHNICAL_DEBT updates (AC-12).
 **Tests:** the AC-11 test names incl. `test_metrics_snapshot_logged` (fake clock; `cmt run` SIGTERM as a subprocess); compose policy test still green.
 **Review:** `reviewer` + `sec` (container, CI).
 **Out of scope:** Pi deployment and log rotation (P3, TD-006); enabling the market schedule; alert delivery.
