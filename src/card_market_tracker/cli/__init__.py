@@ -1,5 +1,5 @@
 """`cmt` command line: `--version`, `healthcheck` (P00 AC-11), `db upgrade` / `db current`,
-`catalog import` (P01 AC-13).
+`catalog import` (P01 AC-13), `sources status|enable|disable` (P02 AC-07, ADR-0005).
 
 Exit codes: 0 ok, 1 unhealthy or failed, 2 configuration or usage error.
 """
@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
@@ -23,18 +24,31 @@ from sqlalchemy.exc import SQLAlchemyError
 from card_market_tracker.infrastructure.config import Settings, load_settings
 from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
+from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
 from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
 from card_market_tracker.infrastructure.http import SourceClient
 from card_market_tracker.infrastructure.logging import (
     ErrorCategory,
     configure_logging,
+    current_run_id,
     new_run_id,
 )
 from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
 from card_market_tracker.infrastructure.sources.catalog_import import CatalogImportError
+from card_market_tracker.infrastructure.sources.config import (
+    SourcesConfigError,
+    load_sources_config,
+)
 from card_market_tracker.infrastructure.sources.curated_sealed.importer import (
     CuratedSealedImporter,
     SealedImportCounts,
+)
+from card_market_tracker.infrastructure.sources.framework import log_system_events
+from card_market_tracker.infrastructure.sources.health import (
+    DisabledReason,
+    SourceHealth,
+    disable,
+    enable,
 )
 from card_market_tracker.infrastructure.sources.tcgdex.importer import (
     ImportCounts,
@@ -65,6 +79,11 @@ def _parser() -> argparse.ArgumentParser:
     importer.add_argument(
         "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
     )
+    sources = commands.add_parser("sources", help="source health (config/sources.toml)")
+    sources_commands = sources.add_subparsers(dest="sources_command")
+    sources_commands.add_parser("status", help="print the health of every configured source")
+    for name, text in (("enable", "leave DISABLED"), ("disable", "mark DISABLED (reason OWNER)")):
+        sources_commands.add_parser(name, help=text).add_argument("source_id")
     return parser
 
 
@@ -112,6 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.command is None
         or (args.command == "db" and args.db_command is None)
         or (args.command == "catalog" and args.catalog_command is None)
+        or (args.command == "sources" and args.sources_command is None)
     ):
         parser.print_help()
         return EXIT_CONFIG
@@ -147,6 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _db(args.db_command, settings.data_dir)
     if args.command == "catalog":
         return _catalog_import(args.source, args.set_id, settings.data_dir)
+    if args.command == "sources":
+        return _sources(args.sources_command, getattr(args, "source_id", None), settings.data_dir)
     return _healthcheck(settings, run_id)
 
 
@@ -189,15 +211,86 @@ def source_client(source: str) -> SourceClient:
     return SourceClient(tcgdex_policy(user_agent))
 
 
-def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
-    path = database_path(data_dir)
+def _not_at_head(path: Path) -> str | None:
+    """Why the database cannot be used yet, or None when it is at the latest migration."""
     try:
         current = migrate.read_revision(path) if path.exists() else None
     except (sqlite3.Error, SQLAlchemyError) as exc:
-        current, error = None, str(exc)
-    else:
-        error = "database is not at the latest migration: run `cmt db upgrade`"
+        return str(exc)
     if current is None or current != migrate.head_revision():
+        return "database is not at the latest migration: run `cmt db upgrade`"
+    return None
+
+
+def _sources(subcommand: str, source_id: str | None, data_dir: Path) -> int:
+    try:
+        configured = load_sources_config().sources
+    except SourcesConfigError as exc:
+        log.error(
+            "config.invalid",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "error": str(exc)},
+        )
+        return EXIT_CONFIG
+    if source_id is not None and source_id not in configured:
+        log.error(
+            "sources.unknown",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "source": source_id},
+        )
+        return EXIT_CONFIG
+    path = database_path(data_dir)
+    error = _not_at_head(path)
+    if error is not None:
+        log.error(
+            f"sources.{subcommand}.failed",
+            extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": error},
+        )
+        return EXIT_UNHEALTHY
+    engine = create_db_engine(path)
+    try:
+        store = SqlSourceHealthStore(engine)
+        if subcommand == "status":
+            rows = []
+            for configured_id, config in sorted(configured.items()):
+                schedule = config.schedule
+                rows.append(
+                    {
+                        **_health_json(store.get(configured_id)),
+                        "schedule_enabled": None if schedule is None else schedule.enabled,
+                    }
+                )
+            print(json.dumps({"sources": rows}))
+            return EXIT_OK
+        assert source_id is not None
+        now = datetime.now(UTC)
+        if subcommand == "enable":
+            _, transition = store.update(source_id, lambda health: enable(health, now))
+        else:
+            change = lambda health: disable(health, DisabledReason.OWNER, now)  # noqa: E731
+            _, transition = store.update(source_id, change)
+        log_system_events(transition.events, transition.health, current_run_id())
+    except (sqlite3.Error, SQLAlchemyError, OSError, ValueError) as exc:  # ValueError: bad row
+        log.error(
+            f"sources.{subcommand}.failed",
+            extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},
+        )
+        return EXIT_UNHEALTHY
+    finally:
+        engine.dispose()
+    print(json.dumps({"status": "ok", **_health_json(transition.health)}))
+    return EXIT_OK
+
+
+def _health_json(health: SourceHealth) -> dict[str, object]:
+    return {
+        key: value.isoformat() if isinstance(value, datetime) else value
+        for key, value in asdict(health).items()
+    }
+
+
+def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
+    path = database_path(data_dir)
+    error = _not_at_head(path)
+    if error is not None:
         log.error(
             "catalog.import.failed",
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "source": source, "error": error},

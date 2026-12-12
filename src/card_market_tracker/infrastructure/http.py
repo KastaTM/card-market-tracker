@@ -180,7 +180,12 @@ class SourceClient:
         status = response.status_code
         if 200 <= status < 300:
             return
-        category = ErrorCategory.RATE_LIMITED if status == 429 else ErrorCategory.SOURCE_UNAVAILABLE
+        if status == 429:
+            category = ErrorCategory.RATE_LIMITED
+        elif status in (401, 403):  # ADR-0005: a refusal to serve us, never worked around (§10)
+            category = ErrorCategory.ACCESS_BLOCKED
+        else:
+            category = ErrorCategory.SOURCE_UNAVAILABLE
         raise SourceRequestError(category, f"HTTP {status}: {response.url}", status=status)
 
     def _read_capped(self, response: httpx.Response) -> bytes:

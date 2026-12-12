@@ -1,0 +1,13 @@
+# Per-source budgets and schedules: the single source of truth for the CLI and the
+# scheduler (ADR-0005 budgets, ADR-0006 configuration). docs/sources/<id>.md only
+# documents these values. Schedules arrive with the scheduler (INC-02-07).
+# The path can be overridden with CMT_SOURCES_FILE.
+
+# TCGdex catalog: delta resync (scheduled) and full import (manual, `cmt catalog import`).
+[sources.tcgdex.budgets.scheduled]
+max_requests = 2000
+max_duration_seconds = 2700    # 45 min
+
+[sources.tcgdex.budgets.manual]
+max_requests = 50000
+max_duration_seconds = 50400   # 14 h

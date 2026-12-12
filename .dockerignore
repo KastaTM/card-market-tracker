@@ -3,6 +3,7 @@
 !uv.lock
 !README.md
 !src/
+!config/sources.toml
 **/__pycache__
 **/*.py[cod]
 # Never in the build context (already excluded by the allow-list above):
