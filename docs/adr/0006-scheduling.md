@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-12 |
 
 ## Context
@@ -33,7 +33,10 @@ Constraints:
   - its budgets (scheduled and manual, ADR-0005);
   - an optional `[sources.<id>.schedule]` block.
 - The CLI and the scheduler both read this file, and `docs/sources/<id>.md` only documents it.
-- The file is validated with Pydantic at start-up. An invalid file, or two schedules for one `source_id`, exits with code 2 (`CONFIG_ERROR`) before any run.
+- The file is validated with Pydantic at start-up.
+  - For a CLI command, a missing file, an invalid file, or two schedules for one `source_id` exits with code 2 (`CONFIG_ERROR`) before any request.
+  - For `cmt run`, the same failures are start-up check 1 and lead to the not-ready wait (below).
+- The image ships the file: the first increment that reads it (INC-02-03) adds `COPY config/ ./config/` to the `Dockerfile`.
 - A schedule has:
   - `kind`: `daily` (`at = "HH:MM"`, UTC) or `interval` (`every_seconds`, at least 900);
   - `jitter_seconds`;
@@ -72,7 +75,7 @@ The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cm
 
 ### Per-source interval and jitter
 - **Due times.** A `daily` schedule is due at each `at`. An `interval` schedule is due at `anchor + k × every_seconds`, anchored at `00:00 UTC` of 2026-01-01 so that due times survive restarts.
-- **Run time.** A run starts at its due time plus a uniform offset in `[−jitter_seconds, +jitter_seconds]`, drawn fresh each time from an injectable random source.
+- **Run time.** A run starts at its due time plus a uniform offset in `[−jitter_seconds, +jitter_seconds]`, drawn fresh each time from an injectable random source. If that time has already passed when the run is planned, the run starts at once.
 - **Bounds.** Jitter is bounded: validation rejects `jitter_seconds` above 15 minutes or above a quarter of the interval.
 - **Deferral.** A source with `next_allowed_at` in the future (a long `Retry-After`, ADR-0005) is deferred to that time.
 
@@ -85,7 +88,8 @@ The CI arm64 smoke runs `cmt db upgrade` on its empty volume before starting `cm
 - **Waking.** The loop never sleeps for a precomputed duration. It wakes at least every 60 s and recomputes due times from the UTC wall clock, so a clock jump after NTP sync is picked up within a minute.
 - **Clock check.** At start-up, if the wall clock is earlier than the latest `source_health.updated_at`, the clock is treated as not synced. The scheduler logs `scheduler.clock_not_synced` and waits, rechecking every 60 s.
   - It waits at most 15 minutes. After that it logs `scheduler.clock_check_expired` at ERROR and goes on, so one future timestamp cannot block it forever.
-  - The check is necessary but not sufficient: a clock that boots behind, but later than the last write, passes it (Owner question on the Pi's RTC).
+  - The check is necessary but not sufficient: a clock that boots behind, but later than the last write, passes it.
+  - The Owner confirmed on 2026-12-12 that the Pi has no known battery-backed clock. This is a **residual risk**: `observed_at` and health times can be wrong until NTP syncs.
   - Interrupted runs are recorded only after this check.
 - **Budgets.** Run durations and budgets use the monotonic clock (ADR-0005), never the wall clock.
 
@@ -146,7 +150,9 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
   - we maintain the loop, signals, the writer lock and shutdown ourselves;
   - the Owner must stop the service before a manual write command (`docker compose stop`, run the command, `docker compose start`). The command says so when it refuses.
 - Follow-up:
-  - INC-02-03: the in-process write lock, and the writer lock file taken by the CLI write commands that exist then;
+  - INC-02-03:
+    - the in-process write lock, and the writer lock file taken by the CLI write commands that exist then;
+    - `COPY config/` in the `Dockerfile`.
   - INC-02-07:
     - `cmt run` and its start-up checks, and `config/sources.toml` schedules;
     - `Dockerfile` `CMD ["cmt", "run"]` (closes TD-005), and Compose `stop_grace_period: 45s`;
@@ -160,4 +166,5 @@ The `metrics_snapshot` event (PSC-06) is an internal 15-minute job on the same l
 - Peak RSS of `cmt run` above 200 MB, or CPU throttling visible on the Pi. Then lower `max_concurrent_runs` or split the work.
 - An interrupted run (`reason: interrupted`) shows up in production logs more than once a month. Then look for the cause (OOM, power) before adding retries.
 - The Owner wants failed daily runs retried within the day (an Owner question at OD-09).
+- A wrong timestamp is traced to an unsynced clock after boot. Then add an NTP sync check, for example `timedatectl show -p NTPSynchronized` read through a mounted file, or an RTC module.
 - `cmt healthcheck` reports healthy while the scheduler loop is dead. Then add a heartbeat file that the loop writes and the healthcheck reads.

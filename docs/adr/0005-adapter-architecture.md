@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-12 |
 
 ## Context
@@ -67,7 +67,7 @@ Outcomes are a closed enum `RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLE
    - the adapter returned, but `items_seen == 0` → `FAILED` / `EMPTY_RESULT`;
    - otherwise → `SUCCEEDED`.
 5. **Record.** Health is updated in its own transaction, under the write lock:
-   - `last_finished_at` is written for every outcome except `ABORTED_SHUTDOWN`;
+   - `last_finished_at` is written for every started run, that is every outcome except `SKIPPED_DISABLED`;
    - an `ABORTED_SHUTDOWN` run writes only `last_finished_at`. State, counter and category are unchanged, so it is not a failure and not "interrupted" at the next start-up. Like any finished run, it is not repeated before its next due time (ADR-0006);
    - if this write fails (disk full, database locked), the runner logs `collector.health.write_failed` with `STORAGE_ERROR` and still returns. It never raises. At the next start-up the run shows as interrupted (ADR-0006).
    - On `FAILED`, `collector_failures_total{source, error_category}` +1. `adapter_duration_seconds{source}` is always observed.
@@ -104,6 +104,7 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
 - **Known consequence:** a unit that is broken for good keeps every run `FAILED` (and the source `FAILED`) until it is fixed or excluded, because it is never "done" by the skip rule. The repeated `ADAPTER_FAILING` event with the unit name is how the Owner finds it (Owner question at OD-08).
 - `INVALID_PAYLOAD` and `SCHEMA_CHANGED` keep their P01 meanings: no P01 test, ADR or v1 data contract changes.
 - A non-public address and an off-policy redirect are also logged with `security_refusal: true`, because they are security signals rather than outages.
+- An anti-bot challenge served with HTTP 200 or 503 is not detected by status codes. Each market data contract (INC-02-05) states how its adapter recognises one and maps it to `ACCESS_BLOCKED`.
 
 ### Zero-items rule
 `EMPTY_RESULT` is raised by the parser when a list the source always fills is empty, as P01 already does. The runner also checks it as a backstop: a run that ends with `items_seen == 0` fails with `EMPTY_RESULT`. A quiet delta resync still reads the set lists, so its `items_seen` is never zero. No adapter flag allows an empty run.
@@ -114,7 +115,8 @@ INC-02-04 keeps the P01 log events `catalog.import.completed`, `.stopped` and `.
 - **`Retry-After`** (seconds or an HTTP date) on a 429 or 503 replaces the computed delay when it is longer: `max(Retry-After, d)`. It is never shortened.
   - If it exceeds **300 s**, or the time budget left, the run stops with `RATE_LIMITED`.
   - The source is then deferred until `next_allowed_at = now + min(Retry-After, 24 h)`, a persisted column, so a restart does not ignore it. A longer value is capped and logged, because the header is untrusted input.
-  - A successful run clears `next_allowed_at`. The CLI respects it too, exiting 1 with `RATE_LIMITED`.
+  - A successful run clears `next_allowed_at`, and so does `cmt sources enable <id>`.
+  - The CLI respects it as a gate, like `DISABLED`: no request is made, health is unchanged, and the command exits 1 with `RATE_LIMITED`.
   - `SourceRequestError` gains `retry_after` (INC-02-03).
 - A backoff delay longer than the time budget left is not waited: the run ends with `BUDGET_EXCEEDED`.
 - **Every wait is interruptible.** Backoff, `Retry-After` and the client's minimum interval all wait on the run's stop event, never `time.sleep`. A SIGTERM ends a wait at once (ADR-0006).
@@ -195,7 +197,7 @@ Every time column is UTC and timezone-aware. The scheduler reads `last_started_a
 - **An async (`asyncio`) adapter interface.** Rejected for P2: the code and `SourceClient` are synchronous. Sources are polled sequentially and politely, so concurrency inside one source buys nothing.
 - **Health derived from logs or metrics instead of a table.** Rejected: metrics are lost on restart (TD-004), and health must survive restarts (AC-07).
 - **Automatic `DISABLED` after N failures of any kind.** Rejected: an outage would need the Owner to re-enable the source. Only an access block, which §10 requires CMT to respect, disables automatically.
-- **Stop the whole run on any unit failure (P01 behaviour).** Rejected: a permanently broken set would block every later set and leave the source `FAILED` forever.
+- **Stop the whole run on any unit failure (P01 behaviour) as the default.** Rejected as the default: a permanently broken set would block every later set and leave the source `FAILED` forever. TCGdex keeps it in P2 only for AC-08.
 - **A partial-success outcome.** Rejected: a run with failed units is `FAILED`, and `units_failed` says how much failed. No extra state is needed.
 
 ## Consequences

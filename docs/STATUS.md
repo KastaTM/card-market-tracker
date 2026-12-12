@@ -7,7 +7,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 | INC-02-01 — `lane-policy` check, `gates-report`, PSC-04 text | A | in review | #42 | `lane-policy` red until the Orchestrator review; label `orchestrator:reviewed` created 2026-12-12 (Owner OK); then O-1 |
 | INC-02-08 — Per-package coverage gate (PSC-01) | A | merged | #45 | Closes TD-002, opens TD-012; baseline 93.96; reviewed by a fresh-context subagent under Owner delegation 2026-12-12 |
 | SPIKE-02-01 — Market-price source assessment + cadence | C | in review | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md |
-| INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | Both `Proposed`; waiting on OD-08, OD-09 on the PR |
+| INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | ADR-0005, ADR-0006 Accepted (OD-08, OD-09, Owner 2026-12-12); INC-02-03 brief needs amending first (Orchestrator) |
 | INC-02-03 — Adapter framework and source health | A | planned | — | |
 | INC-02-04 — TCGdex on the framework + authority updates | A | planned | — | Closes TD-009, TD-010 |
 | INC-02-05 — Market data contract v1 | A | planned | — | After OD-07 |
@@ -16,7 +16,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 
 P01 increments and evidence: docs/phases/P01-catalog/report.md (incl. RW-01 addendum) and decision.md. P00: docs/phases/P00-foundation/.
 
-Proposed scope change (INC-02-02, decided with OD-08): add `cmt sources enable|disable <id>` to INC-02-03; ADR-0005 needs it to leave `DISABLED` (context §10).
+Scope change APPROVED with OD-08 (Owner, 2026-12-12, PR #46): `cmt sources enable|disable <id>` is added to INC-02-03; ADR-0005 needs it to leave `DISABLED` (context §10).
 
 Open rework: none
 Blockers / waiting on Owner: O-1 after INC-02-01; OD-07…OD-10 during the phase; PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.
