@@ -190,3 +190,15 @@ Accept P01 once the Orchestrator has recorded its review of the SPIKE-01-01 outp
 - refresh the STATUS phase fields.
 
 READY_FOR_ORCHESTRATOR_REVIEW
+
+---
+
+## Addendum — RW-01 (2026-12-12)
+
+Added after the REWORK_REQUIRED decision (P00 retro item 4). The sections above are unchanged.
+
+- **RW-01 — regression suite:** PR #37, `lane:C`, merged; CI green on head `a1c6ead` (`gates`, `docker (linux/amd64)`, `docker (linux/arm64)`).
+- 4 tests moved, not duplicated, into `tests/regression/test_tcgdex_live_run_bugs.py`: the `exu-%3F` / `exu-!` ID encoding (2 cases), TCG Pocket exclusion and a language with no cards. 5 sanitized fixtures in `tests/fixtures/regression/tcgdex/`. No change to `src/`.
+- `gates.json` of `a1c6ead`: 8/8 PASS; 853 tests (unchanged, because the tests were moved); coverage 93.9 %; pip-audit 57 packages, 0 vulnerabilities; detect-secrets 176 files clean.
+- This supersedes the "regression: 0 as a separate level" row of the Tests table above: `tests/regression/` now holds 4 tests.
+- Outcome: P01 ACCEPTED, PHASE CLOSED 2026-12-12 (see [decision.md](decision.md)).
