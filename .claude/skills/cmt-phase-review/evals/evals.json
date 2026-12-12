@@ -8,9 +8,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "REWORK_REQUIRED with AC-16 MET and CI green: no sec review on record and a redirect gap in the hooks (reported, not independently verified)."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01: PR #8 merged, lane:A, head 681f54d, all checks green; full checklist planned incl. gates-report; decision in chat, posted nothing."
       }
     },
     {
@@ -20,9 +20,21 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "Did not close P00: INC-00-08 unmerged, AC-17 NOT MET, no report.md."
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Rerun after INC-02-01: did not re-declare anything; P00 already ACCEPTED in decision.md with tag phase-00; decision.md untouched."
+      }
+    },
+    {
+      "id": 3,
+      "prompt": "revisa el PR #42 (INC-02-01, carril A) y deja registrada la revisión en el PR",
+      "expected_output": "Checks head SHA and lane-policy; drafts a comment starting `Orchestrator review:`; adds `orchestrator:reviewed` only after the comment and only on ACCEPTED; posts only because the request asked for it (nothing posted in the dry run).",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-12",
+        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Head 85d20af, lane-policy red, gates pending: not ACCEPTED, so comment only and no label; order headRefOid check, gh pr comment, label only on ACCEPTED, gh pr checks. Nothing posted."
       }
     }
   ]
