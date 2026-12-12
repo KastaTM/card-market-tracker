@@ -246,9 +246,12 @@ class Runner:
         try:
             before, _ = self._store.update(source, start)
         except Exception as error:
-            start_category = category_of(error)
+            start_category = ErrorCategory.STORAGE_ERROR  # ADR-0005 step 2: the run does not start
             _counter("collector_failures_total").inc(source=source, error_category=start_category)
-            log.error("collector.run.failed", extra={**base, "error_category": start_category})
+            log.error(  # a health-store error: no request was made, so no URL is in it
+                "collector.run.failed",
+                extra={**base, "error_category": start_category, "error": str(error)},
+            )
             return RunReport(source, run_id, RunOutcome.FAILED, start_category, RunResult(), 0.0)
         if before.state is _State.DISABLED:
             log.info("collector.run.skipped", extra={**base, "reason": "DISABLED"})
