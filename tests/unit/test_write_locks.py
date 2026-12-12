@@ -72,8 +72,9 @@ def test_write_lock_timeout_is_storage_error() -> None:
     assert category_of(error.value) is ErrorCategory.STORAGE_ERROR  # never NETWORK_ERROR
 
 
-def test_write_lock_is_reentrant_on_one_thread() -> None:
-    with write_lock(), write_lock(timeout=0.05):
+def test_nested_write_lock_times_out_as_storage_error() -> None:
+    """ADR-0006 `threading.Lock`: a nested write on one thread is a bug, reported, not hidden."""
+    with write_lock(), pytest.raises(StorageLockError), write_lock(timeout=0.05):
         pass
 
 

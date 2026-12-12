@@ -292,11 +292,13 @@ def test_invalid_idna_host_is_a_network_error() -> None:
 
 @pytest.mark.parametrize(
     ("header", "expected"),
-    [("120", 120.0), ("0", 0.0), ("soon", None), ("-5", None)],
+    [("120", 120.0), ("0", 0.0), ("soon", None), ("-5", None), ("\u00b2", None), ("9" * 40, 1e40)],
 )
 def test_retry_after_is_attached_to_the_error(header: str, expected: float | None) -> None:
     with (
-        client(lambda _r: httpx.Response(429, headers={"Retry-After": header})) as c,
+        client(
+            lambda _r: httpx.Response(429, headers={"Retry-After": header.encode("latin-1")})
+        ) as c,
         pytest.raises(SourceRequestError) as error,
     ):
         c.get("/x")

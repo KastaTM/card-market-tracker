@@ -242,3 +242,56 @@ def test_shutdown_during_wait_ends_without_retry() -> None:
         _budgeted(handler, StopsOnWait(stop)).get("/x")
     assert stopped.value.reason is StopReason.SHUTDOWN
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("header", ["100000000000000", "9" * 400])
+def test_huge_retry_after_defers_by_the_cap(header: str) -> None:
+    handler, _ = _sequence(httpx.Response(429, headers={"Retry-After": header}))
+    client = _budgeted(handler, FakeTime())
+    with pytest.raises(SourceRequestError) as error:
+        client.get("/x")
+    assert error.value.category is ErrorCategory.RATE_LIMITED
+    assert client.deferred_until == NOW + timedelta(hours=24)  # clamped, no overflow
+
+
+def test_long_retry_after_on_the_last_attempt_still_defers() -> None:
+    handler, _ = _sequence(
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(429, headers={"Retry-After": "3600"}),
+    )
+    client = _budgeted(handler, FakeTime())
+    with pytest.raises(SourceRequestError) as error:
+        client.get("/x")
+    assert error.value.category is ErrorCategory.RATE_LIMITED
+    assert client.deferred_until == NOW + timedelta(seconds=3600)
+
+
+def test_capped_retry_after_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    handler, _ = _sequence(httpx.Response(429, headers={"Retry-After": "200000"}))
+    with pytest.raises(SourceRequestError):
+        _budgeted(handler, FakeTime()).get("/x")
+    assert any(r.getMessage() == "collector.retry_after.capped" for r in caplog.records)
+
+
+def test_deferred_client_makes_no_further_request() -> None:
+    handler, seen = _sequence(
+        httpx.Response(429, headers={"Retry-After": "3600"}), httpx.Response(200)
+    )
+    client = _budgeted(handler, FakeTime())
+    with pytest.raises(SourceRequestError):
+        client.get("/x")
+    with pytest.raises(SourceRequestError) as error:  # an adapter that swallowed the first one
+        client.get("/y")
+    assert error.value.category is ErrorCategory.RATE_LIMITED
+    assert len(seen) == 1
+
+
+def test_request_budget_is_enforced_on_every_redirect_hop() -> None:
+    redirect = httpx.Response(302, headers={"location": "https://api.example.org/next"})
+    handler, seen = _sequence(redirect, redirect, redirect, httpx.Response(200))
+    client = _budgeted(handler, FakeTime(), Budget(max_requests=2, max_duration_seconds=3600))
+    with pytest.raises(RunStopped) as stopped:
+        client.get("/a")
+    assert stopped.value.reason is StopReason.REQUEST_BUDGET
+    assert len(seen) == 2

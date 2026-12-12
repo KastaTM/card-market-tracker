@@ -12,6 +12,7 @@ import logging
 import sqlite3
 import tempfile
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -306,15 +307,20 @@ def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "source": source, "error": error},
         )
         return EXIT_UNHEALTHY
-    try:
-        with writer_lock(data_dir):  # ADR-0006: one writer process
-            return _run_catalog_import(source, set_id, data_dir, path)
-    except StorageLockError as exc:
-        log.error(
-            "catalog.import.failed",
-            extra={"error_category": exc.category, "source": source, "error": str(exc)},
-        )
-        return EXIT_UNHEALTHY
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(writer_lock(data_dir))  # ADR-0006: one writer process
+        except (StorageLockError, OSError) as exc:
+            log.error(
+                "catalog.import.failed",
+                extra={
+                    "error_category": ErrorCategory.STORAGE_ERROR,
+                    "source": source,
+                    "error": str(exc),
+                },
+            )
+            return EXIT_UNHEALTHY
+        return _run_catalog_import(source, set_id, data_dir, path)
 
 
 def _run_catalog_import(source: str, set_id: str | None, data_dir: Path, path: Path) -> int:

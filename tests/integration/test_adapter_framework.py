@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -580,3 +581,33 @@ def test_next_allowed_at_in_the_past_does_not_gate(
     store.save(SourceHealth("fw-past", next_allowed_at=NOW - timedelta(seconds=1), updated_at=NOW))
     assert runner.run(FakeAdapter("fw-past", _ok)).outcome is RunOutcome.SUCCEEDED
     assert store.get("fw-past").next_allowed_at is None
+
+
+def test_deferral_survives_an_adapter_that_swallows_it(
+    runner: Runner, store: SqlSourceHealthStore
+) -> None:
+    def swallow(ctx: RunContext) -> RunResult:
+        assert ctx.client is not None
+        with contextlib.suppress(SourceRequestError):
+            ctx.client.get("/cards")
+        return RunResult(items_seen=1)
+
+    def factory() -> SourceClient:
+        policy = HttpPolicy(
+            source="fw-http",
+            base_url="https://api.example.org",
+            user_agent="t",
+            min_interval_seconds=0,
+        )
+        return SourceClient(
+            policy,
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(429, headers={"Retry-After": "3600"})
+            ),
+            resolver=lambda _h: ["93.184.216.34"],
+            wall_clock=lambda: NOW,
+        )
+
+    report = runner.run(FakeAdapter("fw-swallow", swallow), budget=BUDGET, client_factory=factory)
+    assert report.outcome is RunOutcome.SUCCEEDED
+    assert store.get("fw-swallow").next_allowed_at == NOW + timedelta(seconds=3600)

@@ -7,12 +7,14 @@ event, so a run overruns its time budget by at most one request deadline.
 
 from __future__ import annotations
 
+import logging
 import random
 import threading
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 
 from card_market_tracker.infrastructure.http import (
+    RequestBudgetSpent,
     RequestInterrupted,
     SourceClient,
     SourceRequestError,
@@ -20,6 +22,8 @@ from card_market_tracker.infrastructure.http import (
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.sources.config import Budget
 from card_market_tracker.infrastructure.sources.outcomes import RunStopped, StopReason
+
+log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 BASE_DELAY_SECONDS = 2.0
@@ -60,6 +64,7 @@ class BudgetedClient:
         self._started = monotonic()
         self.deferred_until: datetime | None = None  # persisted as `next_allowed_at`
         client.bind_stop(stop_event)
+        client.request_cap = budget.max_requests
 
     @property
     def requests_sent(self) -> int:
@@ -71,33 +76,58 @@ class BudgetedClient:
     def check_budgets(self) -> None:
         if self._stop.is_set():
             raise RunStopped(StopReason.SHUTDOWN)
+        if self.deferred_until is not None:  # the source asked us to wait: no more requests
+            raise SourceRequestError(
+                ErrorCategory.RATE_LIMITED, f"source deferred until {self.deferred_until}"
+            )
         if self._client.requests_sent >= self._budget.max_requests:
             raise RunStopped(StopReason.REQUEST_BUDGET)
         if self.time_left() <= 0:
             raise RunStopped(StopReason.TIME_BUDGET)
 
     def get(self, path: str, params: Mapping[str, str] | None = None) -> bytes:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempt = 0
+        while True:
+            attempt += 1
             self.check_budgets()
             try:
                 return self._client.get(path, params)
             except RequestInterrupted as interrupted:
                 raise RunStopped(StopReason.SHUTDOWN) from interrupted
+            except RequestBudgetSpent as spent:
+                raise RunStopped(StopReason.REQUEST_BUDGET) from spent
             except SourceRequestError as error:
                 if not _retryable(error) or attempt == MAX_ATTEMPTS:
+                    self._defer_if_too_long(error)  # the last attempt still defers the source
                     raise
                 self._back_off(attempt, error)
-        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _too_long(self, error: SourceRequestError) -> bool:
+        retry_after = error.retry_after
+        return retry_after is not None and (
+            retry_after > MAX_RETRY_AFTER_SECONDS or retry_after > self.time_left()
+        )
+
+    def _defer_if_too_long(self, error: SourceRequestError) -> None:
+        if error.retry_after is None or not self._too_long(error):
+            return
+        cap = MAX_DEFERRAL.total_seconds()
+        if error.retry_after > cap:  # untrusted header: capped, and the cap is logged
+            log.warning(
+                "collector.retry_after.capped",
+                extra={"retry_after_seconds": error.retry_after, "cap_seconds": cap},
+            )
+        # Clamp before building the timedelta: a huge header must not overflow it.
+        self.deferred_until = self._wall_clock() + timedelta(seconds=min(error.retry_after, cap))
 
     def _back_off(self, attempt: int, error: SourceRequestError) -> None:
         delay = backoff_delay(attempt, self._rng)
         if error.retry_after is not None:
-            if error.retry_after > MAX_RETRY_AFTER_SECONDS or error.retry_after > self.time_left():
-                deferral = min(timedelta(seconds=error.retry_after), MAX_DEFERRAL)
-                self.deferred_until = self._wall_clock() + deferral
+            if self._too_long(error):
+                self._defer_if_too_long(error)
                 raise SourceRequestError(
                     ErrorCategory.RATE_LIMITED,
-                    f"Retry-After {error.retry_after:.0f} s is too long to wait",
+                    f"Retry-After {min(error.retry_after, 1e9):.0f} s is too long to wait",
                     status=error.status,
                     retry_after=error.retry_after,
                 ) from error

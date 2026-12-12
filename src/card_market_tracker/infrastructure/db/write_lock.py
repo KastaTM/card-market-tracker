@@ -19,8 +19,9 @@ from card_market_tracker.infrastructure.logging import ErrorCategory
 
 WRITE_LOCK_TIMEOUT_SECONDS = 30.0
 WRITER_LOCK_FILE = "cmt.writer.lock"
-# Re-entrant: a write path that nests a transaction on the same thread must not deadlock.
-_WRITE_LOCK = threading.RLock()
+# ADR-0006: a plain `threading.Lock`. Nesting a write transaction on one thread is a bug;
+# it times out as STORAGE_ERROR instead of hiding a second `BEGIN IMMEDIATE`.
+_WRITE_LOCK = threading.Lock()
 
 
 class StorageLockError(Exception):

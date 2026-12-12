@@ -16,6 +16,7 @@ once when a bound stop event is set (`RequestInterrupted`).
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import threading
 import time
@@ -71,12 +72,19 @@ class RequestInterrupted(Exception):
     """A wait inside the client ended because the bound stop event was set."""
 
 
+class RequestBudgetSpent(Exception):
+    """`request_cap` hops were sent: no further hop, redirects included."""
+
+
+_DELTA_SECONDS = re.compile(r"[0-9]+")  # may parse as inf: callers clamp
+
+
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
     """Seconds from a `Retry-After` header (delta-seconds or an HTTP date), or None."""
     if value is None:
         return None
     value = value.strip()
-    if value.isdigit():
+    if _DELTA_SECONDS.fullmatch(value):  # ASCII digits only: `str.isdigit` accepts "²"
         return float(value)
     try:
         when = parsedate_to_datetime(value)
@@ -137,6 +145,7 @@ class SourceClient:
         self._limiter = limiter or HostLimiter()
         self._stop: threading.Event | None = None
         self.requests_sent = 0  # every hop, for the request budget (ADR-0005)
+        self.request_cap: int | None = None  # checked before every hop, redirects included
         self._http = httpx.Client(
             base_url=policy.base_url,
             headers={
@@ -185,9 +194,13 @@ class SourceClient:
             self._check_public(url)
             self._wait_turn()
             self._check_deadline(deadline, url)
+            if self.request_cap is not None and self.requests_sent >= self.request_cap:
+                raise RequestBudgetSpent(f"request budget of {self.request_cap} spent")
             self.requests_sent += 1
+            # Each hop's per-operation timeout never runs past the total deadline.
+            remaining = max(0.001, min(self._policy.timeout_seconds, deadline - self._clock()))
             try:
-                with self._http.stream("GET", url) as response:
+                with self._http.stream("GET", url, timeout=httpx.Timeout(remaining)) as response:
                     if response.is_redirect:
                         url = self._next_url(response)
                         continue
@@ -276,7 +289,7 @@ class SourceClient:
     def _read_capped(self, response: httpx.Response, deadline: float) -> bytes:
         limit = self._policy.max_response_bytes
         declared = response.headers.get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > limit:
+        if declared is not None and _DELTA_SECONDS.fullmatch(declared) and int(declared) > limit:
             raise SourceRequestError(
                 ErrorCategory.INVALID_PAYLOAD, f"response larger than {limit} bytes"
             )

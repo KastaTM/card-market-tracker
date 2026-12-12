@@ -371,8 +371,9 @@ class Runner:
             # Read and write in one transaction: a `sources disable` during the run survives.
             def change(health: SourceHealth) -> Transition:
                 transition = record_outcome(health, outcome, category, now)
-                if outcome is RunOutcome.FAILED and deferred_until is not None:
-                    # A too-long `Retry-After` defers the source across restarts.
+                if outcome is not RunOutcome.SKIPPED_DISABLED and deferred_until is not None:
+                    # A too-long `Retry-After` defers the source across restarts, even if the
+                    # adapter swallowed the RATE_LIMITED error and the run succeeded.
                     deferred = replace(transition.health, next_allowed_at=deferred_until)
                     return Transition(deferred, transition.events)
                 return transition
