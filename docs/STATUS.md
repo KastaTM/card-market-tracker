@@ -1,6 +1,6 @@
-# STATUS — updated 2026-12-08 by Orchestrator
-Current phase: P01 — Catalog & canonical identity, contract APPROVED 2026-12-08 (contract: docs/phases/P01-catalog/contract.md). P00 PHASE CLOSED 2026-12-08, tag `phase-00`.
-Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); Owner then decides OD-04 / OD-05.
+# STATUS — updated 2026-12-12 by Orchestrator
+Current phase: P01 — Catalog & canonical identity (contract: docs/phases/P01-catalog/contract.md). Phase review 2026-12-12: REWORK_REQUIRED (RW-01) — docs/phases/P01-catalog/decision.md. P00 PHASE CLOSED 2026-12-08, tag `phase-00`.
+Next action: Executor runs RW-01 (regression suite, Lane C); then Owner supplies the `gates` artifact of its head (U-1) and the Orchestrator re-reviews.
 
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
@@ -13,9 +13,10 @@ Next action: Executor starts INC-01-01 (ADR-0003 identity, ADR-0004 matching); O
 | INC-01-06 — Catalog data contract v1 | A | merged | #27 | Code in `infrastructure/sources/tcgdex/` (Owner); CI green on head `ac86dfc` |
 | INC-01-07 — First catalog source and `cmt catalog import` | A | merged | #30 | Live import of `det1` OK (36 singles); CI green on head `96f49af`. Full import 2026-12-11: 186/221 sets; fixes + TCG Pocket exclusion (Owner 2026-12-11) in the follow-up PR |
 | INC-01-08 — Sealed catalog | A | merged | #35 | Route: curated file (OD-02); seed list of 12 entries (me01, me02 × ETB, bundle, display × en, es); CI green on head `f1f24a2`. Phase report: docs/phases/P01-catalog/report.md |
+| RW-01 — Regression suite (P01 decision) | C | planned | — | Brief in docs/phases/P01-catalog/decision.md |
 
 P00 increments and evidence: docs/phases/P00-foundation/report.md and decision.md.
 
-Open rework: none
-Blockers / waiting on Owner: OD-04, OD-05 (after INC-01-01); foreign keys during migrations (ADR-0002 exception, before INC-01-04, PR #15 report); decide PSC-S1, PSC-S2, PSC-S4; GitHub 2FA.
-Recent decisions: 2026-12-08 — OD-01 ES + EN (JP later), OD-02 curated sealed file, OD-03 TCGdex — docs/phases/P01-catalog/contract.md · 2026-12-08 — P01 contract approved, incl. OD-06 (sqlalchemy, alembic, httpx) — docs/phases/P01-catalog/contract.md · 2026-12-08 — P00 ACCEPTED, PHASE CLOSED (tag phase-00 on 13c9f53) — docs/phases/P00-foundation/decision.md · 2026-12-07 — Hook rework for AC-16 (shell redirects, backslash secret paths) merged — PR #11, PR #12 · 2026-12-07 — ADR-0001 (uv) and ADR-0002 (SQLite WAL) Accepted — PR #6
+Open rework: RW-01 — regression suite in `tests/regression/` (decision.md)
+Blockers / waiting on Owner: U-1 (`gates` artifact for the Orchestrator); PSC-04 before the P02 contract (F-1); PSC-01, PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.
+Recent decisions: 2026-12-12 — P01 REWORK_REQUIRED (RW-01) — docs/phases/P01-catalog/decision.md · 2026-12-11 — TD-009 deferred to P2; TCG Pocket excluded — PR #34, PR #33 · 2026-12-08 — OD-04, OD-05: ADR-0003, ADR-0004 Accepted — PR #18 · 2026-12-08 — P01 contract approved, incl. OD-01…OD-03, OD-06 — docs/phases/P01-catalog/contract.md · 2026-12-08 — P00 ACCEPTED, PHASE CLOSED (tag phase-00 on 13c9f53) — docs/phases/P00-foundation/decision.md
