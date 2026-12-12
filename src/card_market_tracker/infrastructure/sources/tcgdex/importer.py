@@ -4,14 +4,19 @@ Per set: every payload (set detail and each card, in every language) is fetched
 and validated first; only then is one `BEGIN IMMEDIATE` transaction opened to
 apply the whole set, so a network or contract failure writes nothing and the
 write lock is held briefly. A failure stops the run; sets already stored stay.
+
+`TcgdexAdapter` (`adapter.py`) runs this importer on the adapter framework
+(ADR-0005): one set is one unit, behind the runner's health gates and budgets.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, field
+from typing import Protocol
 
 from card_market_tracker.catalog.repositories import UnitOfWork
 from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
@@ -87,10 +92,24 @@ class _SetBatch:
     excluded: bool = False
 
 
+class Getter(Protocol):
+    """`SourceClient` or the framework's `BudgetedClient`."""
+
+    def get(self, path: str, params: Mapping[str, str] | None = None) -> bytes: ...
+
+
+def _no_unit(_name: str) -> AbstractContextManager[None]:
+    return nullcontext()
+
+
+def _no_stop() -> None:
+    return None
+
+
 class TcgdexImporter:
     def __init__(
         self,
-        client: SourceClient,
+        client: Getter | SourceClient,
         uow: UnitOfWork,
         service: CatalogService,
         *,
@@ -101,25 +120,36 @@ class TcgdexImporter:
         self._service = service
         self._languages = languages
 
-    def run(self, set_id: str | None = None) -> ImportCounts:
+    def run(
+        self,
+        set_id: str | None = None,
+        *,
+        unit: Callable[[str], AbstractContextManager[None]] = _no_unit,
+        check_stop: Callable[[], None] = _no_stop,
+        record_duration: bool = True,
+    ) -> ImportCounts:
+        """Import one set or every set. On the framework, `unit` and `check_stop` come from
+        the run context and the runner records the duration (`record_duration=False`)."""
         started = time.monotonic()
         totals = ImportCounts()
         status = "failed"
         try:
             for current in [set_id] if set_id else self._set_ids():
-                counts = self._store(self._fetch(current))
-                totals.add(counts)
-                log.info(
-                    "catalog.import.set.completed",
-                    extra={"source": SOURCE, "set_id": current, "counts": asdict(counts)},
-                )
+                check_stop()
+                with unit(current):
+                    counts = self._store(self._fetch(current))
+                    totals.add(counts)
+                    log.info(
+                        "catalog.import.set.completed",
+                        extra={"source": SOURCE, "set_id": current, "counts": asdict(counts)},
+                    )
             status = "ok"
         finally:
             # Per-run counts and duration also when the run stops early (sets
             # already stored stay stored).
             duration = time.monotonic() - started
             histogram = CATALOG["adapter_duration_seconds"]
-            if isinstance(histogram, Histogram):
+            if record_duration and isinstance(histogram, Histogram):
                 histogram.observe(duration, source=SOURCE)
             log.info(
                 "catalog.import.completed" if status == "ok" else "catalog.import.stopped",
@@ -239,9 +269,13 @@ class TcgdexImporter:
         detected = catalog_counter("new_products_detected_total")
         try:
             with self._uow.transaction() as repos:
-                for language, detail in batch.details.items():
+                for index, (language, detail) in enumerate(batch.details.items()):
                     match_input, attributes = to_set_record(detail, language)
-                    self._service.apply_set(repos, match_input, attributes)
+                    # Contract v1: the first language imported names the set, so only
+                    # its record updates the set's attributes (Owner, 2026-12-12).
+                    self._service.apply_set(
+                        repos, match_input, attributes, update_attributes=index == 0
+                    )
                 for language, card in batch.cards:
                     for record in to_single_records(card, language, batch.set_id):
                         result = self._service.apply_product(

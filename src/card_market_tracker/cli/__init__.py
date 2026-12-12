@@ -11,6 +11,7 @@ import json
 import logging
 import sqlite3
 import tempfile
+import threading
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
@@ -38,6 +39,7 @@ from card_market_tracker.infrastructure.logging import (
 from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
 from card_market_tracker.infrastructure.sources.catalog_import import CatalogImportError
 from card_market_tracker.infrastructure.sources.config import (
+    Budget,
     SourcesConfigError,
     load_sources_config,
 )
@@ -45,18 +47,20 @@ from card_market_tracker.infrastructure.sources.curated_sealed.importer import (
     CuratedSealedImporter,
     SealedImportCounts,
 )
-from card_market_tracker.infrastructure.sources.framework import log_system_events
+from card_market_tracker.infrastructure.sources.framework import (
+    Runner,
+    log_system_events,
+    stop_on_signals,
+)
 from card_market_tracker.infrastructure.sources.health import (
     DisabledReason,
     SourceHealth,
     disable,
     enable,
 )
-from card_market_tracker.infrastructure.sources.tcgdex.importer import (
-    ImportCounts,
-    TcgdexImporter,
-    tcgdex_policy,
-)
+from card_market_tracker.infrastructure.sources.outcomes import RunOutcome
+from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
+from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
 from card_market_tracker.normalization.catalog_service import CatalogService
 
 EXIT_OK, EXIT_UNHEALTHY, EXIT_CONFIG = 0, 1, 2
@@ -298,7 +302,35 @@ def _health_json(health: SourceHealth) -> dict[str, object]:
     }
 
 
+def _manual_budget(source: str) -> Budget | None:
+    """The source's manual budget from `config/sources.toml` (ADR-0005), or None after
+    logging a `CONFIG_ERROR`: the command then exits 2 before any request (ADR-0006)."""
+    try:
+        configured = load_sources_config().sources
+    except SourcesConfigError as exc:
+        log.error(
+            "config.invalid",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "error": str(exc)},
+        )
+        return None
+    if source not in configured:
+        log.error(
+            "config.invalid",
+            extra={
+                "error_category": ErrorCategory.CONFIG_ERROR,
+                "error": f"no [sources.{source}] table in the sources file",
+            },
+        )
+        return None
+    return configured[source].budgets.manual
+
+
 def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
+    budget = None
+    if source == "tcgdex":  # the curated file makes no requests: no budget, no health
+        budget = _manual_budget(source)
+        if budget is None:
+            return EXIT_CONFIG
     path = database_path(data_dir)
     error = _not_at_head(path)
     if error is not None:
@@ -320,20 +352,51 @@ def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
                 },
             )
             return EXIT_UNHEALTHY
-        return _run_catalog_import(source, set_id, data_dir, path)
+        if budget is not None:
+            return _run_tcgdex_import(set_id, budget, path)
+        return _run_sealed_import(data_dir, path)
 
 
-def _run_catalog_import(source: str, set_id: str | None, data_dir: Path, path: Path) -> int:
+def _run_tcgdex_import(set_id: str | None, budget: Budget, path: Path) -> int:
+    """`catalog import --source tcgdex` through the runner (ADR-0005; closes TD-013)."""
+    source = TcgdexAdapter.source_id
+    engine = create_db_engine(path)
+    adapter = TcgdexAdapter(CatalogService(CATALOG_AUTHORITIES), set_id=set_id)
+    stop_event = threading.Event()
+    try:
+        with stop_on_signals(stop_event):
+            report = Runner(SqlSourceHealthStore(engine)).run(
+                adapter,
+                client_factory=lambda: source_client(source),
+                budget=budget,
+                uow=SqlUnitOfWork(engine),
+                stop_event=stop_event,
+            )
+    finally:
+        engine.dispose()
+    if report.outcome is RunOutcome.SUCCEEDED:
+        print(json.dumps({"status": "ok", "source": source, **asdict(adapter.counts)}))
+        return EXIT_OK
+    extra: dict[str, object] = {"source": source, "outcome": report.outcome.value}
+    if report.outcome is RunOutcome.SKIPPED_DISABLED:
+        extra["hint"] = f"the source is DISABLED: `cmt sources enable {source}`"
+    elif report.outcome is RunOutcome.FAILED:
+        extra["error_category"] = report.category
+        extra["set_id"] = adapter.current_set
+        if adapter.error is not None:
+            extra["error"] = str(adapter.error)
+    log.error("catalog.import.failed", extra=extra)
+    return EXIT_UNHEALTHY
+
+
+def _run_sealed_import(data_dir: Path, path: Path) -> int:
+    source = "curated-sealed"
     engine = create_db_engine(path)
     service = CatalogService(CATALOG_AUTHORITIES)
-    counts: SealedImportCounts | ImportCounts
+    counts: SealedImportCounts
     try:
-        if source == "curated-sealed":
-            directory = data_dir / CURATED_SEALED_DIR
-            counts = CuratedSealedImporter(directory, SqlUnitOfWork(engine), service).run()
-        else:
-            with source_client(source) as client:
-                counts = TcgdexImporter(client, SqlUnitOfWork(engine), service).run(set_id)
+        directory = data_dir / CURATED_SEALED_DIR
+        counts = CuratedSealedImporter(directory, SqlUnitOfWork(engine), service).run()
     except CatalogImportError as exc:
         log.error(
             "catalog.import.failed",
