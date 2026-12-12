@@ -87,6 +87,8 @@ class CardSetRow(Base):
     release_date: Mapped[date | None] = mapped_column(IsoDate)
     first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
     first_seen_source: Mapped[str] = mapped_column(Text)
+    # Nullable in SQLite only (migration 0005); the application always writes it.
+    updated_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class SingleVariantRow(Base):
@@ -178,6 +180,8 @@ class ProductRow(Base):
     exclusivity: Mapped[str | None] = mapped_column(Text)
     msrp_amount_minor: Mapped[int | None] = mapped_column(Integer)
     msrp_currency: Mapped[str | None] = mapped_column(Text)
+    # Last: migration 0005 appends it. Nullable in SQLite only; the application always writes it.
+    updated_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 _ENTITY_REFERENCE = (

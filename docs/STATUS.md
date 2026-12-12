@@ -9,8 +9,8 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 | SPIKE-02-01 — Market-price source assessment + cadence | C | in review | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md |
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | in review | #46 | ADR-0005, ADR-0006 Accepted (OD-08, OD-09, Owner 2026-12-12); INC-02-03 brief needs amending first (Orchestrator) |
 | INC-02-03a — Adapter framework and source health | A | merged | #48 | Split from INC-02-03 (PR #47); incl. `cmt sources enable\|disable`; migration 0004 `source_health` |
-| INC-02-03b — Client hardening, budgets and write locks | A | in review | #49 | Split from INC-02-03 (PR #47); `next_allowed_at` gate and lock-timeout category from TD-013 |
-| INC-02-04 — TCGdex on the framework + authority updates | A | planned | — | Closes TD-009, TD-010 |
+| INC-02-03b — Client hardening, budgets and write locks | A | merged | #49 | Split from INC-02-03 (PR #47); `next_allowed_at` gate and lock-timeout category from TD-013 |
+| INC-02-04 — TCGdex on the framework + authority updates | A | in review | #50 | Closes TD-009, TD-010, TD-013; opens TD-015…017; migration 0005 (`updated_at` on `card_set`, `product`) |
 | INC-02-05 — Market data contract v1 | A | planned | — | After OD-07 |
 | INC-02-06 — Market adapter and `cmt market fetch` | A | planned | — | |
 | INC-02-07 — Scheduler `cmt run` + container entry point | A | planned | — | Closes TD-005, TD-004 (PSC-06) |
@@ -18,6 +18,8 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 P01 increments and evidence: docs/phases/P01-catalog/report.md (incl. RW-01 addendum) and decision.md. P00: docs/phases/P00-foundation/.
 
 Scope change APPROVED with OD-08 (Owner, 2026-12-12, PR #46): `cmt sources enable|disable <id>` is added to INC-02-03; ADR-0005 needs it to leave `DISABLED` (context §10).
+
+Proposed scope change APPROVED (Owner, 2026-12-12): INC-02-04 adds migration 0005 (`updated_at` on `card_set` and `product`) for AC-08, the first language names a TCGdex set, a missing value never clears a stored one, and the P01 CLI subprocess test sets `CMT_SOURCES_FILE` (ADR-0006 resolves the file against the working directory). Consequence recorded with it: `test_migration_0003_leaves_catalog_tables_and_data_untouched` now upgrades to `0003`, not head, because 0005 alters those tables.
 
 Open rework: none
 Blockers / waiting on Owner: O-1 after INC-02-01; OD-07…OD-10 during the phase; PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.

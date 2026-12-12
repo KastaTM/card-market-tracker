@@ -58,6 +58,14 @@ def _as_utc(field: str, value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def _set_timestamps(entity: CardSet | _Product) -> None:
+    """UTC timestamps; `updated_at` defaults to `first_seen_at` (a new row is unchanged)."""
+    first_seen = _as_utc("first_seen_at", entity.first_seen_at)
+    updated = first_seen if entity.updated_at is None else _as_utc("updated_at", entity.updated_at)
+    object.__setattr__(entity, "first_seen_at", first_seen)
+    object.__setattr__(entity, "updated_at", updated)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Game:
     code: str
@@ -78,13 +86,14 @@ class CardSet:
     first_seen_at: datetime
     first_seen_source: str
     release_date: date | None = None
+    updated_at: datetime | None = None  # None: first_seen_at
     id: int | None = None
 
     def __post_init__(self) -> None:
         require_pattern("code", self.code, SET_CODE)
         _require_text("name", self.name)
         _require_text("first_seen_source", self.first_seen_source)
-        object.__setattr__(self, "first_seen_at", _as_utc("first_seen_at", self.first_seen_at))
+        _set_timestamps(self)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -96,12 +105,13 @@ class _Product:
     first_seen_source: str
     release_date: date | None = None
     lifecycle: ProductLifecycle = ProductLifecycle.UNKNOWN
+    updated_at: datetime | None = None  # None: first_seen_at
     id: int | None = None
 
     def __post_init__(self) -> None:
         _require_text("name", self.name)
         _require_text("first_seen_source", self.first_seen_source)
-        object.__setattr__(self, "first_seen_at", _as_utc("first_seen_at", self.first_seen_at))
+        _set_timestamps(self)
 
 
 @dataclass(frozen=True, kw_only=True)

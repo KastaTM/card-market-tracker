@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import random as random_module
+import signal
 import sqlite3
 import threading
 import time
@@ -217,6 +218,30 @@ def log_system_events(
         log.log(_EVENT_LEVELS[event], f"system.{event.value}", extra=extra)
 
 
+SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+@contextmanager
+def stop_on_signals(stop_event: threading.Event) -> Iterator[None]:
+    """SIGINT and SIGTERM set `stop_event` while the block runs (ADR-0005 "Shutdown"), so
+    Ctrl-C or `docker compose stop` ends a run as `ABORTED_SHUTDOWN`. The previous
+    handlers come back afterwards. Python installs handlers only in the main thread;
+    anywhere else the block runs unchanged."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    previous = {number: signal.signal(number, handler) for number in SHUTDOWN_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+
 class Runner:
     def __init__(
         self,
@@ -399,7 +424,9 @@ class Runner:
             "units_done": result.units_done,
             "units_skipped": result.units_skipped,
             "units_failed": result.units_failed,
-            **result.counts,
+            # Nested: an adapter count named like a LogRecord attribute (`created`) or a
+            # run-log field must not overwrite it (PR #48/#49 review note).
+            "counts": dict(result.counts),
             "duration_seconds": round(duration, 3),
         }
         if outcome is RunOutcome.SUCCEEDED:

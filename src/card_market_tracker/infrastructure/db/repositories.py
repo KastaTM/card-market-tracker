@@ -78,6 +78,7 @@ def _to_set(row: CardSetRow) -> CardSet:
         release_date=row.release_date,
         first_seen_at=row.first_seen_at,
         first_seen_source=row.first_seen_source,
+        updated_at=row.updated_at,
     )
 
 
@@ -97,6 +98,7 @@ class SqlCardSetRepository:
             release_date=card_set.release_date,
             first_seen_at=card_set.first_seen_at,
             first_seen_source=card_set.first_seen_source,
+            updated_at=card_set.updated_at,
         )
         self._session.add(row)
         self._session.flush()
@@ -105,6 +107,18 @@ class SqlCardSetRepository:
     def get(self, set_id: int) -> CardSet | None:
         row = self._session.get(CardSetRow, set_id)
         return None if row is None else _to_set(row)
+
+    def update_attributes(self, card_set: CardSet) -> None:
+        row = None if card_set.id is None else self._session.get(CardSetRow, card_set.id)
+        if row is None:
+            raise ValueError(f"unknown set id: {card_set.id}")
+        if _to_set(row) != replace(
+            card_set, name=row.name, release_date=row.release_date, updated_at=row.updated_at
+        ):
+            raise ValueError(f"set {row.id}: only name, release date and updated_at may change")
+        row.name, row.release_date = card_set.name, card_set.release_date
+        row.updated_at = card_set.updated_at
+        self._session.flush()
 
     def find_by_key(self, game_id: int, print_line: PrintLine, code: str) -> CardSet | None:
         statement = select(CardSetRow).where(
@@ -126,6 +140,7 @@ def _to_row(product: Product) -> ProductRow:
         lifecycle=product.lifecycle.value,
         first_seen_at=product.first_seen_at,
         first_seen_source=product.first_seen_source,
+        updated_at=product.updated_at,
     )
     if isinstance(product, Single):
         row.number = product.number
@@ -158,6 +173,7 @@ def _to_single(row: ProductRow) -> Single:
         lifecycle=ProductLifecycle(row.lifecycle),
         first_seen_at=row.first_seen_at,
         first_seen_source=row.first_seen_source,
+        updated_at=row.updated_at,
         printed_number=row.printed_number,
         variant=SingleVariant(row.variant),
         rarity=row.rarity,
@@ -179,12 +195,25 @@ def _to_sealed(row: ProductRow) -> SealedProduct:
         lifecycle=ProductLifecycle(row.lifecycle),
         first_seen_at=row.first_seen_at,
         first_seen_source=row.first_seen_source,
+        updated_at=row.updated_at,
         product_type=SealedProductType(row.product_type),
         region=Region(row.region),
         edition=row.edition,
         exclusivity=row.exclusivity,
         msrp=msrp,
     )
+
+
+def _to_product(row: ProductRow) -> Product:
+    return _to_single(row) if row.kind == ProductKind.SINGLE else _to_sealed(row)
+
+
+def _without_attributes(product: Product) -> Product:
+    """`product` with the attributes an authority may change (ADR-0004) blanked out."""
+    blank = replace(product, name="-", release_date=None, updated_at=product.first_seen_at)
+    if isinstance(blank, Single):
+        return replace(blank, rarity=None)
+    return replace(blank, msrp=None)
 
 
 class SqlProductRepository:
@@ -206,7 +235,25 @@ class SqlProductRepository:
         row = self._session.get(ProductRow, product_id)
         if row is None:
             return None
-        return _to_single(row) if row.kind == ProductKind.SINGLE else _to_sealed(row)
+        return _to_product(row)
+
+    def update_attributes(self, product: Product) -> None:
+        row = None if product.id is None else self._session.get(ProductRow, product.id)
+        if row is None:
+            raise ValueError(f"unknown product id: {product.id}")
+        stored = _to_product(row)
+        if _without_attributes(stored) != _without_attributes(product):
+            raise ValueError(
+                f"product {row.id}: only name, rarity, release date, MSRP and updated_at may change"
+            )
+        row.name, row.release_date = product.name, product.release_date
+        row.updated_at = product.updated_at
+        if isinstance(product, Single):
+            row.rarity = product.rarity
+        else:
+            row.msrp_amount_minor = None if product.msrp is None else product.msrp.to_minor_units()
+            row.msrp_currency = None if product.msrp is None else product.msrp.currency
+        self._session.flush()
 
     def find_single(
         self, set_id: int, number: str, language: Language, variant: SingleVariant

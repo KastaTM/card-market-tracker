@@ -44,6 +44,11 @@ class CardSetRepository(Protocol):
 
     def find_by_key(self, game_id: int, print_line: PrintLine, code: str) -> CardSet | None: ...
 
+    def update_attributes(self, card_set: CardSet) -> None:
+        """Store `name`, `release_date` and `updated_at` of a stored set; nothing else may
+        differ from the stored row (ADR-0004: automation never edits a natural key)."""
+        ...
+
 
 class ProductRepository(Protocol):
     def add(self, product: Product) -> Product: ...
@@ -62,6 +67,11 @@ class ProductRepository(Protocol):
         region: Region,
         edition: str,
     ) -> SealedProduct | None: ...
+
+    def update_attributes(self, product: Product) -> None:
+        """Store `name`, `release_date`, `updated_at` and the single's `rarity` or the sealed
+        product's `msrp`; nothing else may differ from the stored row (ADR-0004)."""
+        ...
 
 
 class ExternalIdMappingRepository(Protocol):
