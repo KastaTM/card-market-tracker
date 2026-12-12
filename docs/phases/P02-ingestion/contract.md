@@ -23,6 +23,7 @@ Every source runs through one isolated, health-tracked, polite adapter framework
 5. **PSC-04, approved by the Owner 2026-12-12, with the `lane-policy` check:** P00 retro items 1, 2, 4, 5 and P01 retro items 1, 2, 4, 5 (see INC-02-01).
 6. **PSC-01, approved 2026-12-12:** per-package coverage gate, closes TD-002 (INC-02-08).
 7. **PSC-06, approved 2026-12-12:** periodic `metrics_snapshot` log event, closes TD-004 (INC-02-07).
+8. **PSC-07, approved 2026-12-12 (amendment from the INC-02-01 review):** `lane-policy` hardening (INC-02-09).
 
 ## Out of scope
 - **Storing observations or price history** (P3: observation store, snapshot strategy ADR, `ANOMALOUS_INPUT`). In P2 market observations are built, validated and counted, never persisted. The market schedule ships `DISABLED` until P3 stores them, so P2 never polls prices it would throw away.
@@ -99,10 +100,16 @@ Approved in principle by the Owner 2026-12-12; this exact diff is approved with 
 | AC-11 | `uv run cmt run` is the long-running scheduler per ADR-0006 and the container `CMD` (closes TD-005): schedules come from config, per-source interval with bounded jitter, global concurrency limit, writes serialized, SIGTERM finishes or aborts the current run cleanly; schedules flagged `DISABLED` never run; the market schedule ships `DISABLED`; the TCGdex resync runs at the OD-10 cadence. The CI arm64 smoke starts the container with `cmt run`, and `cmt healthcheck` reports healthy. | `test_scheduler_jitter_within_bounds`, `test_global_concurrency_limit`, `test_writes_are_serialized`, `test_sigterm_stops_cleanly`, `test_disabled_schedule_never_runs`, `test_market_schedule_disabled_by_default`, `test_metrics_snapshot_logged` (PSC-06); CI `docker (linux/arm64)` log on the head SHA |
 | AC-12 | Docs: `docs/ARCHITECTURE.md` describes the framework, health and scheduler; each P2 source document carries its cadence (OD-10); the threat-model rows "External responses" (budgets, backoff) and "Agent tooling" (`lane-policy`) move to `implemented (P2)` with links; TD-004, TD-005, TD-009, TD-010 closed (TD-002 by AC-13) and any new debt registered. | Files; threat-model tests; `docs-layout` gate |
 | AC-13 | `scripts/gates.py` coverage gate enforces ≥ 90 % for `catalog/`, `normalization/` and `observations/` and fails if overall coverage drops below the committed `coverage-baseline.json`, which only moves up (closes TD-002). | `test_coverage_gate_per_package`, `test_coverage_gate_no_regression`; `gates.json` coverage reason lists each package |
+| AC-14 | `lane-policy` hardened (PSC-07): the workflow runs under `pull_request_target` from the base branch and never checks out or executes PR code; a `lane:A` PR passes only if the **latest** `Orchestrator review:` comment from an `OWNER`, `MEMBER` or `COLLABORATOR` names the current head SHA with verdict `ACCEPTED` (and the label is present), so a later `REWORK_REQUIRED` or `BLOCKED` comment fails it; `gates-report` is published by its own job, the only one with `checks: write`, which runs no PR code. `AGENTS.md` carries the PSC-07 diff verbatim; `cmt-phase-review` uses the new comment format. Threat model records the remaining forged-check-run risk. | `test_lane_policy_requires_head_sha_match`, `test_lane_policy_latest_verdict_wins`, `test_lane_policy_ignores_untrusted_author`, `test_lane_policy_workflow_never_checks_out_pr_code`, `test_gates_report_job_isolated`; the first Lane A PR after INC-02-09 merges: `lane-policy` (run from `main` under `pull_request_target`) red → green; O-2/O-3 transition recorded; `git diff` of `AGENTS.md` against the approved diff |
 
 ## Proposed scope changes (Owner decision)
 - **PSC-06 — APPROVED 2026-12-12.** `cmt run` logs a `metrics_snapshot` event with every §6.6 counter every 15 minutes (no exporter, no new dependency); closes TD-004. In INC-02-07, covered by AC-11 (`test_metrics_snapshot_logged`).
 - **PSC-01 — APPROVED 2026-12-12.** Per-package coverage gate; closes TD-002. INC-02-08, AC-13.
+- **PSC-07 — APPROVED 2026-12-12 (INC-02-01 review, PR #42).** `lane-policy` hardening: base-branch script under `pull_request_target`, review comment bound to the head SHA and verdict, `author_association` filter, isolated `gates-report` job. INC-02-09, AC-14. Exact `AGENTS.md` diff (applies on top of PSC-04):
+  ```diff
+  -- **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
+  +- **Lane A review is recorded on the PR:** post a comment `Orchestrator review: <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` for the PR's current head; only on `ACCEPTED`, then add the label `orchestrator:reviewed`. The required `lane-policy` check passes only when the latest such comment names the current head with `ACCEPTED`, so a new push or a later verdict invalidates the review.
+  ```
 - **Carried from P01, still undecided:** PSC-02 (`cmt-data-contract` skill), PSC-03 (`cmt-source-assessment` skill; could be derived from SPIKE-02-01), PSC-05 (permission deny rules, TD-007). Also PSC-S1, PSC-S2, PSC-S4, GitHub 2FA.
 
 ## Increment plan
@@ -113,6 +120,7 @@ Order = dependency order. Briefs in `increments.md`.
 | INC-02-01 | `lane-policy` check, `gates-report`, PSC-04 text | A (CI, agent tooling) | AC-01, AC-02 | — |
 | O-1 | Owner: add `lane-policy` to required checks | Owner action | AC-01 (protection) | INC-02-01 |
 | INC-02-08 | Per-package coverage gate (PSC-01) | A (CI / gates) | AC-13 | INC-02-01 |
+| INC-02-09 | `lane-policy` hardening (PSC-07) | A (CI, agent tooling) | AC-14 | INC-02-01 |
 | SPIKE-02-01 | Market-price source assessment + cadence (Q1, Q5) | C (docs only) | AC-03 | — |
 | INC-02-02 | ADR-0005 adapter architecture + ADR-0006 scheduling | A (ADRs) | AC-04, AC-05 | SPIKE-02-01 |
 | INC-02-03 | Adapter framework and source health | A (schema, network behaviour) | AC-06, AC-07, AC-12 (part) | INC-02-02, INC-02-08, OD-08 |
@@ -121,7 +129,7 @@ Order = dependency order. Briefs in `increments.md`.
 | INC-02-06 | Market adapter and `cmt market fetch` | A (mapping, network client) | AC-10, AC-12 (part) | INC-02-05 |
 | INC-02-07 | Scheduler `cmt run` + container entry point | A (Docker, CI, dependency if any) | AC-11, AC-12 (part) | INC-02-04, OD-09, OD-10 |
 
-SPIKE-02-01 and INC-02-01 can run in parallel. INC-02-08 merges before INC-02-03, the first increment with new `normalization/` or `observations/` code.
+SPIKE-02-01 and INC-02-01 can run in parallel. INC-02-08 merges before INC-02-03, the first increment with new `normalization/` or `observations/` code. INC-02-09 merges before any other Lane A PR after INC-02-01 (9 increments: one above the 3–8 guide, accepted by the Owner with PSC-07). Until it lands, the Orchestrator removes `orchestrator:reviewed` on any non-`ACCEPTED` verdict.
 
 ## Spikes
 - **SPIKE-02-01** — *Which legitimate sources give EUR market reference prices (§5.5 types) for singles and sealed, with terms that allow storing the history, and what polling cadence fits each P2 source and the Pi?* · timebox 3 h · output: `docs/sources/<id>.md` per candidate + `spike-02-01-findings.md` (AC-03). Options only; the Owner decides OD-07 and OD-10.
@@ -143,7 +151,7 @@ Threat-model rows (`docs/threat-model/THREAT_MODEL.md`):
 - **Sources / ToS:** no market adapter before an `ALLOWED` verdict that covers storing history (AC-03); polite cadence (OD-10); a source that blocks access is marked `DISABLED`, never worked around (§10).
 - **Agent tooling / CI:** `lane-policy` and `gates-report` change workflows: SHA-pinned actions only, least-privilege tokens; the `checks: write` permission for `gates-report` is limited to that job; `sec` review required. Residual risk: the review comment and label can be added by any account with write access (single-user repo, accepted).
 - **Database:** one reversible migration (health), verified backup first.
-- Every increment is Lane A except SPIKE-02-01: gates + `reviewer` + `arq` (ADRs, schema, mapping) + `sec` (INC-02-01, INC-02-03, INC-02-06, INC-02-07) + Orchestrator review comment + Owner approval. From O-1 on, `lane-policy` enforces the review.
+- Every increment is Lane A except SPIKE-02-01: gates + `reviewer` + `arq` (ADRs, schema, mapping) + `sec` (INC-02-01, INC-02-03, INC-02-06, INC-02-07, INC-02-09) + Orchestrator review comment + Owner approval. From O-1 on, `lane-policy` enforces the review.
 
 ## Mandatory quality gates (§13.9)
 | Gate | P2 rule |
@@ -177,10 +185,11 @@ Docs: ADR-0005, ADR-0006, `docs/sources/<market candidates>.md`, `docs/data-cont
 | INC-02-06 | Claude Sonnet 5.5 · medium | Adapter and normalization; mapping tests by `qa`; `sec` review |
 | INC-02-07 | Claude Sonnet 5.5 · medium | Scheduler, Docker, CI (`sre`) |
 | INC-02-08 | Claude Sonnet 5.5 · medium | Gates script (`sre`) |
+| INC-02-09 | Claude Sonnet 5.5 · medium | CI and tooling; `sec` review on Opus |
 | Fixture sanitising, docs sync | Claude Haiku 5.5 | Mechanical work |
 | `reviewer`, `arq`, `sec` (all) | Claude Opus 5.5 · high | §13.8 |
 
 The §13.8 cross-phase escalation row is not used: its model is not confirmed available. Escalation triggers (switch to Claude Opus 5.5 · high and report the switch): a gate fails twice for the same reason; a mapping or identity question not answered by ADR-0003/0004 (stop and ask the Orchestrator); a scheduling or concurrency bug that reproduces only on arm64; the market source behaves differently from its contract in the live run; any doubt about whether a source's terms allow storing prices (stop and ask).
 
 ## Ready check
-Every Appendix A field is filled; 8 increments + 1 spike; every increment has a brief in `increments.md` and a lane; every AC maps to an increment and an evidence type. Orchestrator evidence access, checked 2026-12-12: GitHub REST read/comment works from the Orchestrator session; artifact download does not, which `gates-report` (AC-01) removes. **Ready. Approved by the Owner 2026-12-12.**
+Every Appendix A field is filled; 9 increments + 1 spike (INC-02-09 added by PSC-07); every increment has a brief in `increments.md` and a lane; every AC maps to an increment and an evidence type. Orchestrator evidence access, checked 2026-12-12: GitHub REST read/comment works from the Orchestrator session; artifact download does not, which `gates-report` (AC-01) removes. **Ready. Approved by the Owner 2026-12-12.**
