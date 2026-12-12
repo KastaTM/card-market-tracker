@@ -25,11 +25,13 @@ from card_market_tracker.infrastructure.sources.framework import (
     RunResult,
     RunStopped,
     UnitFailurePolicy,
+    category_of,
 )
 from card_market_tracker.infrastructure.sources.health import (
     DisabledReason,
     HealthState,
     SourceHealth,
+    Transition,
     disable,
 )
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome, StopReason
@@ -382,11 +384,13 @@ class _BrokenStore:
     def get(self, source_id: str) -> SourceHealth:
         return self._inner.get(source_id)
 
-    def save(self, health: SourceHealth) -> None:
+    def update(
+        self, source_id: str, change: Callable[[SourceHealth], Transition]
+    ) -> tuple[SourceHealth, Transition]:
         self.saves += 1
         if self.saves == self._fail_on_save:
             raise OSError("disk full")
-        self._inner.save(health)
+        return self._inner.update(source_id, change)
 
 
 def test_health_write_failure_is_logged_not_raised(
@@ -415,3 +419,79 @@ def test_run_logs_carry_run_id_and_counts(runner: Runner, caplog: pytest.LogCapt
     assert started.__dict__["run_id"] == completed.__dict__["run_id"] == report.run_id
     assert completed.__dict__["outcome"] == "SUCCEEDED"
     assert completed.__dict__["items_seen"] == 3
+
+
+def test_unit_counts_survive_a_stopped_run(runner: Runner) -> None:
+    def units(ctx: RunContext) -> RunResult:
+        for name in ("a", "b", "c"):
+            with ctx.unit(name):
+                if name == "c":
+                    raise SourceRequestError(ErrorCategory.INVALID_PAYLOAD, "bad set")
+        return RunResult(items_seen=3)
+
+    report = runner.run(FakeAdapter("fw-counts", units, UnitFailurePolicy.STOP))
+    assert (report.result.units_done, report.result.units_failed) == (2, 1)
+
+
+def test_unit_of_work_reaches_the_adapter(runner: Runner) -> None:
+    uow = object()
+    seen: list[object | None] = []
+
+    def writes(ctx: RunContext) -> RunResult:
+        seen.append(ctx.uow)
+        return RunResult(items_seen=1)
+
+    runner.run(FakeAdapter("fw-uow", writes), uow=uow)
+    assert seen == [uow]
+
+
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (ConnectionResetError("reset"), ErrorCategory.NETWORK_ERROR),
+        (TimeoutError("slow"), ErrorCategory.NETWORK_ERROR),
+        (OSError(28, "No space left on device"), ErrorCategory.STORAGE_ERROR),
+        (ValueError("bug"), ErrorCategory.INTERNAL_ERROR),
+        (
+            SourceRequestError(ErrorCategory.ACCESS_BLOCKED, "HTTP 403"),
+            ErrorCategory.ACCESS_BLOCKED,
+        ),
+    ],
+)
+def test_category_of_maps_exceptions(error: Exception, category: ErrorCategory) -> None:
+    assert category_of(error) is category
+
+
+def test_access_blocked_twice_disables_and_stops_requests(
+    runner: Runner, store: SqlSourceHealthStore
+) -> None:
+    """Context §10 end to end: a 403 from the source, twice, marks it DISABLED; no more requests."""
+    requests: list[httpx.Request] = []
+
+    def fetch(ctx: RunContext) -> RunResult:
+        assert ctx.client is not None
+        ctx.client.get("/cards")
+        return RunResult(items_seen=1)
+
+    adapter = FakeAdapter("fw-blocked", fetch)
+    outcomes = [
+        runner.run(adapter, client_factory=lambda: _client(requests, status=403)).category
+        for _ in range(3)
+    ]
+    assert outcomes == [ErrorCategory.ACCESS_BLOCKED, ErrorCategory.ACCESS_BLOCKED, None]
+    health = store.get("fw-blocked")
+    assert (health.state, health.disabled_reason) == (HealthState.DISABLED, "ACCESS_BLOCKED")
+    assert len(requests) == 2
+
+
+def test_disable_during_a_run_survives_the_record(
+    runner: Runner, store: SqlSourceHealthStore
+) -> None:
+    def disabled_meanwhile(ctx: RunContext) -> RunResult:
+        store.update("fw-race", lambda h: disable(h, DisabledReason.OWNER, NOW))
+        return RunResult(items_seen=1)
+
+    report = runner.run(FakeAdapter("fw-race", disabled_meanwhile))
+    assert report.outcome is RunOutcome.SUCCEEDED
+    health = store.get("fw-race")
+    assert (health.state, health.disabled_reason) == (HealthState.DISABLED, "OWNER")

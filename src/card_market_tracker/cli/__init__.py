@@ -262,15 +262,13 @@ def _sources(subcommand: str, source_id: str | None, data_dir: Path) -> int:
             return EXIT_OK
         assert source_id is not None
         now = datetime.now(UTC)
-        health = store.get(source_id)
         if subcommand == "enable":
-            transition = enable(health, now)
+            _, transition = store.update(source_id, lambda health: enable(health, now))
         else:
-            transition = disable(health, DisabledReason.OWNER, now)
-        if transition.health != health:
-            store.save(transition.health)
+            change = lambda health: disable(health, DisabledReason.OWNER, now)  # noqa: E731
+            _, transition = store.update(source_id, change)
         log_system_events(transition.events, transition.health, current_run_id())
-    except (sqlite3.Error, SQLAlchemyError, OSError) as exc:
+    except (sqlite3.Error, SQLAlchemyError, OSError, ValueError) as exc:  # ValueError: bad row
         log.error(
             f"sources.{subcommand}.failed",
             extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},

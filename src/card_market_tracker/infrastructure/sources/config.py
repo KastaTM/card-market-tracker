@@ -96,5 +96,7 @@ def load_sources_config(path: Path | None = None) -> SourcesConfig:
     try:
         return SourcesConfig.model_validate(raw)
     except ValidationError as error:
-        fields = sorted({".".join(map(str, e["loc"])) for e in error.errors(include_input=False)})
+        fields = sorted(
+            {".".join(map(str, e["loc"])) or "sources" for e in error.errors(include_input=False)}
+        )
         raise SourcesConfigError(f"sources file invalid: {path}: {fields}") from error

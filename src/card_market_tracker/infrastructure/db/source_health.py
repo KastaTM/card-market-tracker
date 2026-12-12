@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,7 @@ from card_market_tracker.infrastructure.sources.health import (
     DisabledReason,
     HealthState,
     SourceHealth,
+    Transition,
 )
 
 _FIELDS = (
@@ -55,13 +58,27 @@ class SqlSourceHealthStore:
             return [_to_health(row) for row in rows]
 
     def save(self, health: SourceHealth) -> None:
-        """Insert or replace the source's row. Writers serialize on the SQLite write lock."""
-        if health.updated_at is None:
-            raise ValueError("a saved health row needs updated_at")
+        """Insert or replace the source's row (seeding and tests; runs use `update`)."""
+        self.update(health.source_id, lambda _before: Transition(health))
+
+    def update(
+        self, source_id: str, change: Callable[[SourceHealth], Transition]
+    ) -> tuple[SourceHealth, Transition]:
+        """Read, apply `change` and write in one `BEGIN IMMEDIATE` transaction (ADR-0002), so
+        no concurrent writer's change is lost between the read and the write. Nothing is
+        written when the health is unchanged. Returns (before, transition)."""
         with Session(self._engine.execution_options(**IMMEDIATE)) as session, session.begin():
-            row = session.get(SourceHealthRow, health.source_id) or SourceHealthRow(
-                source_id=health.source_id
-            )
+            row = session.get(SourceHealthRow, source_id)
+            before = SourceHealth(source_id) if row is None else _to_health(row)
+            transition = change(before)
+            health = transition.health
+            if health.source_id != source_id:
+                raise ValueError(f"health for {health.source_id!r} written as {source_id!r}")
+            if health == before:
+                return before, transition
+            if health.updated_at is None:
+                raise ValueError("a saved health row needs updated_at")
+            row = row or SourceHealthRow(source_id=source_id)
             row.state = health.state.value
             row.consecutive_failures = health.consecutive_failures
             row.last_failure_category = (
@@ -74,3 +91,4 @@ class SqlSourceHealthStore:
             for field in _FIELDS:
                 setattr(row, field, getattr(health, field))
             session.add(row)
+        return before, transition

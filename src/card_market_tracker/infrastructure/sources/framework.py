@@ -30,6 +30,7 @@ from card_market_tracker.infrastructure.sources.health import HealthState as _St
 from card_market_tracker.infrastructure.sources.health import (
     SourceHealth,
     SystemEvent,
+    Transition,
     record_outcome,
     record_start,
 )
@@ -79,7 +80,11 @@ class RunResult:
 class HealthStore(Protocol):
     def get(self, source_id: str) -> SourceHealth: ...
 
-    def save(self, health: SourceHealth) -> None: ...
+    def update(
+        self, source_id: str, change: Callable[[SourceHealth], Transition]
+    ) -> tuple[SourceHealth, Transition]:
+        """Read, apply `change` and write in one transaction; returns (before, transition)."""
+        ...
 
 
 def category_of(error: BaseException) -> ErrorCategory:
@@ -87,6 +92,8 @@ def category_of(error: BaseException) -> ErrorCategory:
     category = getattr(error, "category", None)
     if isinstance(category, ErrorCategory):
         return category
+    if isinstance(error, (ConnectionError, TimeoutError)):  # OSError subclasses, not storage
+        return ErrorCategory.NETWORK_ERROR
     if isinstance(error, (sqlite3.Error, SQLAlchemyError, OSError)):
         return ErrorCategory.STORAGE_ERROR
     return ErrorCategory.INTERNAL_ERROR
@@ -102,15 +109,17 @@ class RunContext:
         source_id: str,
         policy: UnitFailurePolicy,
         client: SourceClient | None,
+        uow: object | None,
         stop_event: threading.Event,
         clock: Callable[[], datetime],
         monotonic: Callable[[], float],
         random: random_module.Random,
     ) -> None:
-        self.run_id, self.source_id, self.client = run_id, source_id, client
+        self.run_id, self.source_id, self.client, self.uow = run_id, source_id, client, uow
         self.clock, self.monotonic, self.random = clock, monotonic, random
         self._policy, self._stop_event = policy, stop_event
         self.unit_failures: list[tuple[str, ErrorCategory]] = []
+        self.units_done = 0
 
     def check_stop(self) -> None:
         if self._stop_event.is_set():
@@ -122,6 +131,7 @@ class RunContext:
         so a unit-scoped failure rolls that transaction back before it is caught here."""
         try:
             yield
+            self.units_done += 1
         except RunStopped:
             raise
         except Exception as error:
@@ -217,32 +227,32 @@ class Runner:
         adapter: SourceAdapter,
         *,
         client_factory: Callable[[], SourceClient] | None = None,
+        uow: object | None = None,
         stop_event: threading.Event | None = None,
     ) -> RunReport:
+        """`uow` is the adapter's unit of work for writes (ADR-0005); the write lock wraps it
+        in INC-02-03b."""
         source, run_id = adapter.source_id, new_run_id()
         stop_event = stop_event or threading.Event()
         base = {"run_id": run_id, "source": source}
-        # 1. Gate: a DISABLED source makes no request and builds no client.
+        # 1. Gate and 2. start, atomically: a DISABLED source makes no request, builds no
+        # client and writes nothing; otherwise `last_started_at` is written in one transaction.
+        now = self._clock()
+
+        def start(health: SourceHealth) -> Transition:
+            disabled = health.state is _State.DISABLED
+            return Transition(health if disabled else record_start(health, now))
+
         try:
-            health = self._store.get(source)
-            if health.state is _State.DISABLED:
-                log.info("collector.run.skipped", extra={**base, "reason": "DISABLED"})
-                return RunReport(
-                    source, run_id, RunOutcome.SKIPPED_DISABLED, None, RunResult(), 0.0
-                )
-            # 2. Start, in its own transaction.
-            self._store.save(record_start(health, self._clock()))
+            before, _ = self._store.update(source, start)
         except Exception as error:
-            _counter("collector_failures_total").inc(
-                source=source, error_category=ErrorCategory.STORAGE_ERROR
-            )
-            log.error(
-                "collector.run.failed",
-                extra={**base, "error_category": ErrorCategory.STORAGE_ERROR, "error": str(error)},
-            )
-            return RunReport(
-                source, run_id, RunOutcome.FAILED, ErrorCategory.STORAGE_ERROR, RunResult(), 0.0
-            )
+            start_category = category_of(error)
+            _counter("collector_failures_total").inc(source=source, error_category=start_category)
+            log.error("collector.run.failed", extra={**base, "error_category": start_category})
+            return RunReport(source, run_id, RunOutcome.FAILED, start_category, RunResult(), 0.0)
+        if before.state is _State.DISABLED:
+            log.info("collector.run.skipped", extra={**base, "reason": "DISABLED"})
+            return RunReport(source, run_id, RunOutcome.SKIPPED_DISABLED, None, RunResult(), 0.0)
         _counter("collector_runs_total").inc(source=source)
         log.info("collector.run.started", extra=base)
         started = self._monotonic()
@@ -252,6 +262,7 @@ class Runner:
             source_id=source,
             policy=adapter.on_unit_failure,
             client=None,
+            uow=uow,
             stop_event=stop_event,
             clock=self._clock,
             monotonic=self._monotonic,
@@ -276,7 +287,9 @@ class Runner:
                 ctx.client = client
                 return adapter.run(ctx), None
         except Exception as error:  # isolation: nothing escapes the runner
-            return RunResult(units_failed=len(ctx.unit_failures)), error
+            # Keep the unit counts: units committed before the failure stay committed.
+            partial = RunResult(units_done=ctx.units_done, units_failed=len(ctx.unit_failures))
+            return partial, error
 
     @staticmethod
     def _classify(
@@ -293,6 +306,7 @@ class Runner:
             return RunOutcome.FAILED, ErrorCategory.BUDGET_EXCEEDED
         if error is not None and not isinstance(error, _UnitStop):
             return RunOutcome.FAILED, category_of(error)
+        result.units_done = max(result.units_done, ctx.units_done)
         result.units_failed = max(result.units_failed, len(ctx.unit_failures))
         if result.units_failed > 0:
             first = ctx.unit_failures[0][1] if ctx.unit_failures else ErrorCategory.INTERNAL_ERROR
@@ -314,10 +328,12 @@ class Runner:
         _histogram("adapter_duration_seconds").observe(duration, source=source)
         if outcome is RunOutcome.FAILED and category is not None:
             _counter("collector_failures_total").inc(source=source, error_category=category)
+        now = self._clock()
         try:
-            # Reread: a `sources disable` during the run must survive the record step.
-            transition = record_outcome(self._store.get(source), outcome, category, self._clock())
-            self._store.save(transition.health)
+            # Read and write in one transaction: a `sources disable` during the run survives.
+            _, transition = self._store.update(
+                source, lambda health: record_outcome(health, outcome, category, now)
+            )
         except Exception as error:
             log.error(
                 "collector.health.write_failed",
