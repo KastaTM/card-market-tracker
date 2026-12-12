@@ -6,7 +6,7 @@ Next action: Executor runs INC-02-01 and SPIKE-02-01 (parallel); then INC-02-08 
 |---|---|---|---|---|
 | INC-02-01 — `lane-policy` check, `gates-report`, PSC-04 text | A | in review | #42 | `lane-policy` red until the Orchestrator review; label `orchestrator:reviewed` created 2026-12-12 (Owner OK); then O-1 |
 | INC-02-08 — Per-package coverage gate (PSC-01) | A | planned | — | Closes TD-002; merge before INC-02-03 |
-| SPIKE-02-01 — Market-price source assessment + cadence | C | planned | — | Inputs for OD-07, OD-10 |
+| SPIKE-02-01 — Market-price source assessment + cadence | C | in review | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md |
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | planned | — | OD-08, OD-09 |
 | INC-02-03 — Adapter framework and source health | A | planned | — | |
 | INC-02-04 — TCGdex on the framework + authority updates | A | planned | — | Closes TD-009, TD-010 |
