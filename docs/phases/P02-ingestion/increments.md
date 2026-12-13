@@ -1,7 +1,7 @@
 # P02 — Ingestion framework + first market source · Increment briefs
 
 Contract: `docs/phases/P02-ingestion/contract.md`. Template: context Appendix E.
-Every increment: test-first; `reviewer` before the PR (plus `sec` and `arq` where the brief says so); exactly one `lane:` label; Increment Report (Appendix F) as PR body; STATUS row updated in the same PR; stop, do not merge. From O-1 on, a `lane:A` PR merges only after the Orchestrator review comment and the `orchestrator:reviewed` label.
+Every increment: test-first; `reviewer` before the PR (plus `sec` and `arq` where the brief says so); exactly one `lane:` label; Increment Report (Appendix F) as PR body; STATUS row updated in the same PR; then Executor workflow step 7 (next ready increment, or stop and say what blocks it); never merge. From O-1 on, a `lane:A` PR merges only after the Orchestrator review comment and the `orchestrator:reviewed` label.
 
 ---
 
@@ -44,6 +44,29 @@ Covers: AC-13      Depends on: INC-02-01      Merge before: INC-02-03a
 **Review:** `reviewer` + `sec` (gates script runs in CI).
 **Out of scope:** changing the 80 % overall threshold; coverage for `infrastructure/` or `cli/` beyond the overall rule.
 **Done when:** gates PASS and `lane-policy` green on head SHA · reviews OK · STATUS updated · Orchestrator review comment · Owner approval.
+
+---
+
+## INC-02-09
+
+```
+INC-02-09 — lane-policy hardening (PSC-07)     Lane: A (CI, agent tooling)
+Covers: AC-14      Depends on: INC-02-01      Merge before: INC-02-05, INC-02-06, INC-02-07
+```
+**Origin:** Orchestrator review of PR #42 (INC-02-01), open questions 2–4 plus finding "the verdict is not read".
+**Change:**
+- `.github/workflows/lane-policy.yml`: trigger `pull_request_target` (same types); check out the **base** branch only (no `ref` to the PR head, `persist-credentials: false`); run the base-branch `scripts/lane_policy.py`. Never execute, install or read code from the PR.
+- `scripts/lane_policy.py`: for `lane:A`, take the comments starting `Orchestrator review:` whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`; the **latest** one must have, on its first line, the form `Orchestrator review: <40-hex SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` (SHA and verdict are parsed from that line only), name the current `head.sha` and say `ACCEPTED`; plus the label `orchestrator:reviewed`. Drop the committer-date comparison.
+- `.github/workflows/ci.yml`: move the `gates-report` publish step to its own job (`needs: gates`, `if: always()`), the only job with `checks: write`; it downloads the `gates` artifact of the same run and runs no PR code (no checkout, no `uv`). The `gates` job goes back to `contents: read`.
+- `AGENTS.md`: apply the PSC-07 diff from the contract verbatim.
+- `cmt-phase-review` skill: new comment format; rerun its evals. If the hooks block the Executor from writing under `.claude/`, the Executor puts the exact skill diff in the Increment Report and the Orchestrator commits it on the same branch before its review.
+- Threat model: update the `lane-policy` row; record the remaining risk (a PR can still change its own `ci.yml` and create a check-run with any name while `checks: write` exists in a PR-triggered workflow) as accepted for a single-maintainer repo.
+
+**Tests:** `test_lane_policy_requires_head_sha_match`, `test_lane_policy_latest_verdict_wins` (ACCEPTED then REWORK_REQUIRED fails), `test_lane_policy_ignores_untrusted_author`, `test_lane_policy_workflow_never_checks_out_pr_code` (workflow text: `pull_request_target`, no PR `ref`, no `uv`/`pip`), `test_gates_report_job_isolated` (only that job has `checks: write`; it has no checkout). Existing lane-policy tests adapted.
+**Transition (one-time, Owner):** `pull_request_target` runs the workflow file from `main`, and the PR's own file no longer listens to `pull_request`, so **no `lane-policy` run appears on this PR**. After the Orchestrator review (`Orchestrator review: <sha> ACCEPTED` + label): if O-1 is done, the Owner (O-2) removes `lane-policy` from the required checks, merges, (O-3) adds it back; if O-1 is still pending at merge, the Owner merges and then runs O-1, and O-2/O-3 are not needed. The Executor states this in the PR body. Live evidence for AC-14 is then the first Lane A PR after the merge: `lane-policy` red before its review, green after.
+**Review:** `reviewer` + `sec`.
+**Out of scope:** GitHub Apps, rulesets or required-check source pinning (Owner settings); any other `AGENTS.md` change.
+**Done when:** gates PASS and `lane-policy` green on head SHA · `reviewer` + `sec` OK · STATUS updated · Orchestrator review comment · Owner approval.
 
 ---
 

@@ -40,7 +40,7 @@ Increment: INC-NN-XX — <title> · Lane <A|B|C>
 Read: AGENTS.md, docs/STATUS.md, docs/phases/PNN-<name>/increments.md (#INC-NN-XX), contract.md
 Model: <from the contract's model profile>
 Notes: <only what the brief does not already say>
-Finish with the Increment Report (context Appendix F) and stop. Do not merge.
+Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Do not merge.
 ```
 
 ## Where it goes
