@@ -5,7 +5,7 @@ Next action: Executor runs INC-02-09 (PSC-07); Owner runs O-1 and decides OD-10 
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
 | INC-02-01 — `lane-policy` check, `gates-report`, PSC-04 text | A | merged | #42 | Orchestrator review ACCEPTED; `lane-policy` green on head `b711a84`; O-1 pending |
-| INC-02-09 — `lane-policy` hardening (PSC-07) | A | planned | — | From the PR #42 review; next ready Lane A increment; one-time O-2/O-3 |
+| INC-02-09 — `lane-policy` hardening (PSC-07) | A | in review | #51 | From the PR #42 review; no `lane-policy` run on its own PR (`pull_request_target` runs from `main`); O-1 still pending, so the Owner merges and then runs O-1 (O-2/O-3 not needed) |
 | INC-02-08 — Per-package coverage gate (PSC-01) | A | merged | #45 | Closes TD-002, opens TD-012; baseline 93.96; reviewed by a fresh-context subagent under Owner delegation 2026-12-12 |
 | SPIKE-02-01 — Market-price source assessment + cadence | C | merged | #43 | No ALLOWED source; OD-07 options in spike-02-01-findings.md. Merged without the Orchestrator review comment (AC-03 evidence pending) |
 | INC-02-02 — ADR-0005 adapter architecture + ADR-0006 scheduling | A | merged | #46 | ADR-0005, ADR-0006 Accepted (OD-08, OD-09, Owner 2026-12-12); INC-02-03 split into 03a/03b (PR #47) |

@@ -7,10 +7,11 @@ trimmed to the fields `scripts/lane_policy.py` reads:
 |---|---|---|
 | `pr-35-pull.json` | `GET /repos/{repo}/pulls/35` | `{number, state, labels: [.labels[] \| {name}], head: {sha: .head.sha}}` |
 | `pr-35-comments.json` | `GET /repos/{repo}/issues/35/comments?per_page=100` | none (the PR has no comments) |
-| `pr-35-head-commit.json` | `GET /repos/{repo}/commits/<head sha>` | `{sha, commit: {committer: {date: .commit.committer.date}}}` |
 
-Sanitized: the head SHA (`f1f24a2…`) is replaced by `0000…00f1f24a` in both files, because the
-secret scan flags any 40-character hex string. No PR had an issue comment yet, so `issue-comment.json` is one item of the
+Sanitized: the head SHA (`f1f24a2…`) is replaced by `0000…00f1f24a`, because the secret scan
+flags any 40-character hex string. No PR had an issue comment yet, so `issue-comment.json` is one item of the
 "List issue comments" response, written from the documented schema and trimmed to
-`id`, `created_at`, `body` and `user.login`.
+`id`, `created_at`, `body`, `user.login` and `author_association`; its body uses the PSC-07 format
+`Orchestrator review: <head SHA> <verdict>` (INC-02-09). The head-commit fixture went with the
+committer-date rule it served.
 Tests derive the label and comment variants from these files.

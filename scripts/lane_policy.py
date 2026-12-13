@@ -1,14 +1,17 @@
-"""lane-policy check (P02 AC-01): enforce the lane label and, for Lane A, the Orchestrator review.
+"""lane-policy check (P02 AC-01, hardened by PSC-07 / AC-14): the lane label and the Lane A review.
 
-Run in CI on every pull_request event (opened, synchronize, reopened, labeled, unlabeled):
+Run in CI under `pull_request_target` (opened, synchronize, reopened, labeled, unlabeled), from
+the base branch, so a PR can never change the check that judges it:
 
     GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=42 python3 scripts/lane_policy.py
 
 Rules:
 - exactly one `lane:` label, one of lane:A, lane:B, lane:C;
-- lane:A also needs the label `orchestrator:reviewed` and an issue comment whose body starts
-  with `Orchestrator review:`, created after the head commit's committer date, so a new push
-  invalidates an earlier review.
+- lane:A also needs the label `orchestrator:reviewed`, and the latest issue comment starting
+  with `Orchestrator review:` from an OWNER, MEMBER or COLLABORATOR must have the first line
+  `Orchestrator review: <40-hex head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` naming the PR's
+  current head with ACCEPTED. A new push or a later verdict therefore invalidates a review;
+  comments from anyone else are ignored.
 
 Standard library only: the job runs on the runner's own Python, with no install step.
 Prints one line and exits 0 (pass) or 1 (fail, including any API error).
@@ -19,17 +22,21 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import sys
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 LANE_PREFIX = "lane:"
 LANES = ("lane:A", "lane:B", "lane:C")
 REVIEWED_LABEL = "orchestrator:reviewed"
 REVIEW_PREFIX = "Orchestrator review:"
+REVIEW_LINE = re.compile(
+    r"Orchestrator review: (?P<sha>[0-9a-f]{40}) (?P<verdict>ACCEPTED|REWORK_REQUIRED|BLOCKED)"
+)
+TRUSTED_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 API_URL = "https://api.github.com"
 PER_PAGE = 100
 MAX_PAGES = 50
@@ -63,24 +70,14 @@ def _str(data: Any, *keys: str) -> str:
     return value
 
 
-def _timestamp(data: Any, *keys: str) -> datetime:
-    value = _str(data, *keys)
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise ResponseError(f"field {'.'.join(keys)} is not an ISO 8601 time: {value!r}") from exc
-    if parsed.tzinfo is None:
-        raise ResponseError(f"field {'.'.join(keys)} has no timezone: {value!r}")
-    return parsed
-
-
 def _list(data: Any, what: str) -> list[Any]:
     if not isinstance(data, list):
         raise ResponseError(f"{what} is not a list")
     return data
 
 
-def evaluate(pull: Any, comments: list[Any], head_commit: Any) -> Verdict:
+def evaluate(pull: Any, comments: list[Any]) -> Verdict:
+    """`comments` in the API's order (ascending id), so the last review is the latest."""
     labels = [_str(label, "name") for label in _list(_field(pull, "labels"), "labels")]
     lanes = sorted(label for label in labels if label.startswith(LANE_PREFIX))
     if not lanes:
@@ -94,24 +91,36 @@ def evaluate(pull: Any, comments: list[Any], head_commit: Any) -> Verdict:
         return Verdict(True, f"{lane}: no Orchestrator review required")
 
     head_sha = _str(pull, "head", "sha")
-    if _str(head_commit, "sha") != head_sha:
-        raise ResponseError("head commit does not match the PR head SHA")
-    head_date_text = _str(head_commit, "commit", "committer", "date")
-    head_date = _timestamp(head_commit, "commit", "committer", "date")
     reviews = [
         c
         for c in comments
-        if _str(c, "body").startswith(REVIEW_PREFIX) and _timestamp(c, "created_at") > head_date
+        if _str(c, "body").startswith(REVIEW_PREFIX)
+        and _str(c, "author_association") in TRUSTED_AUTHORS
     ]
-    missing = []
+    problems = []
     if REVIEWED_LABEL not in labels:
-        missing.append(f"label {REVIEWED_LABEL}")
+        problems.append(f"label {REVIEWED_LABEL}")
     if not reviews:
-        missing.append(f"no '{REVIEW_PREFIX}' comment after head {head_sha[:7]} ({head_date_text})")
-    if missing:
-        return Verdict(False, "lane:A needs the Orchestrator review: " + "; ".join(missing))
+        problems.append(f"no '{REVIEW_PREFIX}' comment from an owner, member or collaborator")
+    else:
+        latest = reviews[-1]
+        first_line = _str(latest, "body").splitlines()[0]
+        match = REVIEW_LINE.fullmatch(first_line)
+        if match is None:
+            problems.append(
+                f"the latest review (comment {latest.get('id')}) needs the first line "
+                f"'{REVIEW_PREFIX} <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>'"
+            )
+        elif match["sha"] != head_sha:
+            problems.append(
+                f"the latest review is for {match['sha'][:7]}, not the head {head_sha[:7]}"
+            )
+        elif match["verdict"] != "ACCEPTED":
+            problems.append(f"the latest review of head {head_sha[:7]} is {match['verdict']}")
+    if problems:
+        return Verdict(False, "lane:A needs the Orchestrator review: " + "; ".join(problems))
     return Verdict(
-        True, f"lane:A reviewed after head {head_sha[:7]} (comment {reviews[-1].get('id')})"
+        True, f"lane:A ACCEPTED for head {head_sha[:7]} (comment {reviews[-1].get('id')})"
     )
 
 
@@ -129,9 +138,7 @@ def _comments(repo: str, number: int, get_json: GetJson) -> list[Any]:
 def check(repo: str, number: int, get_json: GetJson) -> Verdict:
     try:
         pull = get_json(f"/repos/{repo}/pulls/{number}")
-        comments = _comments(repo, number, get_json)
-        head_commit = get_json(f"/repos/{repo}/commits/{_str(pull, 'head', 'sha')}")
-        return evaluate(pull, comments, head_commit)
+        return evaluate(pull, _comments(repo, number, get_json))
     except ResponseError as exc:
         return Verdict(False, f"unexpected GitHub API response: {exc}")
     except (OSError, http.client.HTTPException, ValueError) as exc:  # URLError, JSON, UTF-8

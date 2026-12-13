@@ -50,7 +50,7 @@ When in doubt, use the higher lane.
   Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Do not merge.
   ```
 - **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json` (the `gates-report` check-run), and AC evidence. Anything not verified counts as not met.
-- **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
+- **Lane A review is recorded on the PR:** post a comment `Orchestrator review: <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` for the PR's current head; only on `ACCEPTED`, then add the label `orchestrator:reviewed`. The required `lane-policy` check passes only when the latest such comment names the current head with `ACCEPTED`, so a new push or a later verdict invalidates the review.
 - Update the phase fields of `docs/STATUS.md` at every Owner decision.
 - Decisions are only ACCEPTED, REWORK_REQUIRED (RW-xx) or BLOCKED (Appendix C). `PHASE CLOSED` comes only after ACCEPTED.
 - Only name models that are available right now (context §13.8).

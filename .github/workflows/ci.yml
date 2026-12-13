@@ -60,7 +60,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      checks: write # only for the gates-report check-run below
     env:
       GATES_DOCKER_RESULT: ${{ needs.docker.result }}
     steps:
@@ -76,25 +75,7 @@ jobs:
       - name: Install (locked)
         run: uv sync --locked
       - name: Gates
-        id: gates
         run: uv run --locked python scripts/gates.py
-      - name: Publish gates-report check-run
-        # P02 AC-01: gates.md as the summary and gates.json as the text of a check-run on the
-        # head SHA, readable with GET /repos/{repo}/commits/{sha}/check-runs (no artifact download).
-        if: always()
-        run: |
-          set -euo pipefail
-          conclusion=failure
-          if [ "$GATES_OUTCOME" = "success" ]; then conclusion=success; fi
-          jq -n --arg sha "$HEAD_SHA" --arg conclusion "$conclusion" \
-            --rawfile summary gates.md --rawfile text gates.json \
-            '{name: "gates-report", head_sha: $sha, status: "completed", conclusion: $conclusion,
-              output: {title: ("gates " + $conclusion), summary: $summary, text: $text}}' \
-            | gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - --jq '.html_url'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          GATES_OUTCOME: ${{ steps.gates.outcome }}
       - name: Upload gate reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,3 +85,43 @@ jobs:
             gates.json
             gates.md
           if-no-files-found: error
+
+  gates-report:
+    # P02 AC-01, isolated by PSC-07 (AC-14): the only job allowed to write check-runs. It runs no PR
+    # code: no checkout, no install; it reads the `gates` artifact of this run as data and posts
+    # gates.md / gates.json as the `gates-report` check-run on the head SHA.
+    name: publish gates-report
+    needs: gates
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # download this run's artifact
+      checks: write
+    steps:
+      - name: Download gate reports
+        # No artifact (the install failed before the gates ran): still post a failing report.
+        run: |
+          set -euo pipefail
+          if ! gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name gates --dir .; then
+            echo "gates did not produce a report (job result: $GATES_RESULT)" > gates.md
+            jq -n --arg result "$GATES_RESULT" \
+              '{result: "FAIL", error: "no gates report", gates_job: $result}' > gates.json
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATES_RESULT: ${{ needs.gates.result }}
+      - name: Publish gates-report check-run
+        run: |
+          set -euo pipefail
+          conclusion=failure
+          if [ "$GATES_RESULT" = "success" ]; then conclusion=success; fi
+          jq -n --arg sha "$HEAD_SHA" --arg conclusion "$conclusion" \
+            --rawfile summary gates.md --rawfile text gates.json \
+            '{name: "gates-report", head_sha: $sha, status: "completed", conclusion: $conclusion,
+              output: {title: ("gates " + $conclusion), summary: $summary, text: $text}}' \
+            | gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - --jq '.html_url'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GATES_RESULT: ${{ needs.gates.result }}
