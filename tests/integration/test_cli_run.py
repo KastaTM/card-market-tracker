@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -134,16 +135,65 @@ def test_ready_after_the_checks_and_stops_cleanly(
     assert not events(caplog, "scheduler.not_ready")
 
 
-def test_disabled_schedule_is_not_scheduled(
-    tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("enabled", [False, True])
+def test_disabled_schedule_never_runs(
+    tmp_path: Path,
+    data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    enabled: bool,
 ) -> None:
+    """AC-11: a schedule with `enabled = false` is never started, even with a missed due
+    time; the same setup with `enabled = true` runs (control)."""
     caplog.set_level(logging.INFO)
-    write(tmp_path, monkeypatch, config(enabled=False))
+    write(tmp_path, monkeypatch, config(enabled=enabled))
     upgrade(data)
+    long_ago = datetime.now(UTC) - timedelta(days=2)
+    store_health(
+        data,
+        SourceHealth(
+            "tcgdex", last_started_at=long_ago, last_finished_at=long_ago, updated_at=long_ago
+        ),
+    )
+    runs: list[str] = []
+
+    def recording_job(*_args: object) -> Callable[[str, threading.Event], object]:
+        return lambda run_id, _stop: runs.append(run_id)
+
+    monkeypatch.setitem(cli_run.ADAPTERS, "tcgdex", recording_job)
     stop = threading.Event()
-    assert serve(data, stop_after(stop, 1), stop) == 0
-    assert events(caplog, "scheduler.ready")[0]["sources"] == []
-    assert events(caplog, "schedule.disabled")[0]["source"] == "tcgdex"
+    start = datetime.now(UTC)
+    hours = iter(range(10**6))  # one fake hour per clock reading: two days pass quickly
+    clock = lambda: start + timedelta(hours=next(hours))  # noqa: E731
+
+    def bounded_wait(_seconds: float) -> bool:
+        time.sleep(0.01)  # let a submitted run execute
+        if clock() >= start + timedelta(days=2):
+            stop.set()
+        return stop.is_set()
+
+    assert serve(data, bounded_wait, stop, clock=clock) == 0
+    if enabled:
+        assert runs, "control: the enabled schedule runs"
+    else:
+        assert runs == []
+        assert events(caplog, "scheduler.ready")[0]["sources"] == []
+        assert events(caplog, "schedule.disabled")[0]["source"] == "tcgdex"
+
+
+def test_a_crashing_loop_still_stops_the_runs_and_exits_1(
+    data: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    upgrade(data)
+
+    def broken(_self: object) -> None:
+        raise RuntimeError("health read failed")
+
+    monkeypatch.setattr(cli_run.Scheduler, "run", broken)
+    stop = threading.Event()
+    assert serve(data, stop_after(stop, 1), stop) == 1
+    assert events(caplog, "scheduler.loop.crashed")
+    assert stop.is_set()  # close() ran: the stop event reached every run
 
 
 def test_not_ready_until_the_database_is_upgraded(
@@ -335,6 +385,10 @@ def test_sigterm_stops_cleanly(tmp_path: Path) -> None:
     lines: list[dict[str, Any]] = []
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
+        # Never block on a silent process: wait for output at most until the deadline.
+        readable, _, _ = select.select([process.stderr], [], [], deadline - time.monotonic())
+        if not readable:
+            break
         line = process.stderr.readline()
         if not line:
             break

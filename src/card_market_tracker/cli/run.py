@@ -236,7 +236,14 @@ def serve(
         engine = create_db_engine(database_path(settings.data_dir))
         stack.callback(engine.dispose)
         store = SqlSourceHealthStore(engine)
-        record_interrupted(store, sorted(config.sources), clock())
+        try:
+            record_interrupted(store, sorted(config.sources), clock())
+        except (sqlite3.Error, SQLAlchemyError, StorageLockError) as exc:
+            # Not fatal: the next start-up checks again; exiting would loop on restart.
+            log.error(
+                "scheduler.interrupted_check_failed",
+                extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": str(exc)},
+            )
         runner = Runner(store, clock=clock)
         jobs = []
         for source_id, source in sorted(config.sources.items()):
@@ -262,9 +269,18 @@ def serve(
                 "max_concurrent_runs": config.scheduler.max_concurrent_runs,
             },
         )
-        scheduler.run()
+        crashed = False
+        try:
+            scheduler.run()
+        except Exception as exc:  # e.g. a health read failing: still stop the runs
+            crashed = True
+            log.error(
+                "scheduler.loop.crashed",
+                extra={"error_category": ErrorCategory.INTERNAL_ERROR, "error": str(exc)},
+            )
         log.info("scheduler.stopping")
-        if not scheduler.close(config.scheduler.shutdown_grace_seconds):
+        finished = scheduler.close(config.scheduler.shutdown_grace_seconds)
+        if not finished:
             log.error(
                 "scheduler.shutdown.forced",
                 extra={"grace_seconds": config.scheduler.shutdown_grace_seconds},
@@ -274,4 +290,4 @@ def serve(
             exit_process(1)
             return 1
         log.info("scheduler.stopped", extra={"ready": True})
-        return 0
+        return 1 if crashed else 0

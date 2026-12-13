@@ -99,6 +99,8 @@ def test_ci_smoke_starts_the_scheduler() -> None:
         "docker exec cmt-run cmt healthcheck",
         '"event": "scheduler.stopped"',
         "docker stop",
+        "--network none",
+        "--memory 256m --cpus 0.5",
     ):
         assert needle in workflow, needle
 

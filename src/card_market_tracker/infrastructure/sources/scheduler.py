@@ -35,6 +35,7 @@ ANCHOR = datetime(2026, 1, 1, tzinfo=UTC)  # interval due times survive restarts
 WAKE_SECONDS = 60.0
 MISSED_RUN_DELAY = timedelta(seconds=60)
 METRICS_EVERY = timedelta(minutes=15)
+CLOCK_JUMP = timedelta(seconds=WAKE_SECONDS)  # a backward step larger than this re-plans
 
 
 def due_at_or_before(schedule: Schedule, now: datetime) -> datetime:
@@ -167,8 +168,12 @@ class Scheduler:
                 extra={"source": job.source_id, "run_at": self._plans[job.source_id].isoformat()},
             )
         next_metrics = now + METRICS_EVERY
+        previous = now
         while not self._stop.is_set():
             now = self._clock()
+            if now < previous - CLOCK_JUMP:
+                next_metrics = self._clock_went_back(previous, now)
+            previous = now
             for source, planned in sorted(self._plans.items()):
                 if planned <= now:
                     self._due(self._jobs[source], now)
@@ -178,6 +183,24 @@ class Scheduler:
                     next_metrics += METRICS_EVERY
             wake = min([*self._plans.values(), next_metrics])
             self._wait(min(max((wake - now).total_seconds(), 0.0), WAKE_SECONDS))
+
+    def _clock_went_back(self, previous: datetime, now: datetime) -> datetime:
+        """A clock that booted ahead and was corrected backwards (NTP): plans and start
+        times made on the wrong clock would delay runs by the jump, so plan again from
+        now. A forward jump needs nothing: overdue plans simply start."""
+        log.warning(
+            "scheduler.clock_jumped_back",
+            extra={"from": previous.isoformat(), "to": now.isoformat()},
+        )
+        for source, job in self._jobs.items():
+            last = self._last_started.get(source)
+            if last is not None and last > now:
+                self._last_started[source] = now
+            with self._lock:
+                running = source in self._running
+            if not running:
+                self._plans[source] = self._next_plan(job, now)
+        return now + METRICS_EVERY
 
     def _due(self, job: Job, now: datetime) -> None:
         source = job.source_id
@@ -209,8 +232,13 @@ class Scheduler:
             },
         )
         future = self._pool.submit(self._execute, job, run_id)
-        self._futures.add(future)
-        future.add_done_callback(self._futures.discard)
+        with self._lock:
+            self._futures.add(future)
+        future.add_done_callback(self._forget)
+
+    def _forget(self, future: Future[None]) -> None:
+        with self._lock:
+            self._futures.discard(future)
 
     def _execute(self, job: Job, run_id: str) -> None:
         try:
@@ -233,7 +261,8 @@ class Scheduler:
         """Stop taking runs and wait up to `grace_seconds` for the running ones.
         True when every run finished in time."""
         self._stop.set()
-        pending = set(self._futures)
+        with self._lock:
+            pending = set(self._futures)
         self._pool.shutdown(wait=False, cancel_futures=True)
         _, not_done = wait_futures(pending, timeout=grace_seconds)
         return not not_done

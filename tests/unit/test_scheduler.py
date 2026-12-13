@@ -121,16 +121,29 @@ def test_scheduler_jitter_within_bounds() -> None:
     assert max(fake.waits) <= 60.0  # the loop never sleeps longer than a minute
 
 
-def test_disabled_schedule_never_runs(caplog: pytest.LogCaptureFixture) -> None:
-    """`enabled = false` jobs are never built (cli/run.py); the loop runs only its jobs."""
-    from card_market_tracker.cli import run as cli_run
-
-    assert "tcgdex-market" not in cli_run.ADAPTERS  # an enabled market schedule is refused
+def test_clock_jumping_back_replans_from_the_corrected_time(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A clock that booted a day ahead, then NTP corrects it: the plan made on the wrong
+    clock (two days out in real time) is replaced by the next real due time."""
     stop = threading.Event()
-    fake = FakeTime(stop, until=START + timedelta(days=2))
+    ahead = START + timedelta(days=1)
+    fake = FakeTime(stop, until=START + timedelta(days=2), start=ahead)
     starts: list[datetime] = []
-    scheduler([], fake).run()
-    assert starts == []
+    sched = scheduler([Job("tcgdex", NO_JITTER, recorder(starts, fake))], fake)
+    corrected = [False]
+    real_wait = fake.wait
+
+    def wait(seconds: float) -> bool:
+        if not corrected[0]:
+            corrected[0] = True
+            fake.now = START  # NTP sync: back by one day
+        return real_wait(seconds)
+
+    sched._wait = wait
+    sched.run()
+    assert events(caplog, "scheduler.clock_jumped_back")
+    assert starts and starts[0] == datetime(2026, 12, 14, 4, 0, tzinfo=UTC)
 
 
 def test_first_start_waits_for_the_next_due_time() -> None:
