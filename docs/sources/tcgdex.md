@@ -9,10 +9,10 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Terms of service notes | No terms-of-use page found (checked 2026-12-08). FAQ <https://tcgdex.dev/faq>: "free to use and requires no API key"; "no published hard rate limits, but please be considerate"; recommends caching locally instead of re-fetching. Repo <https://github.com/tcgdex/cards-database> README: "The Database is licensed under the MIT License"; not affiliated with Nintendo / The Pokémon Company. Checked 2026-12-08. |
 | robots.txt status | <https://api.tcgdex.net/robots.txt>: `User-agent: * Disallow: /`, with a comment that it targets crawlers only and that robots may "logically" use the API. API use is therefore consistent with the file; crawling HTML is not. Checked 2026-12-08. |
 | Rate limit | None documented. Self-imposed proposal: ≤ 1 request/s, sequential, honest User-Agent, local cache, full catalog resync at most daily. |
-| Polling interval | Proposed: daily set-list check; per-set card fetch only when a set is new or changed. |
+| Polling interval | Decided (OD-10, Owner 2026-12-13): delta resync daily at 04:00 UTC ± 15 min (`cmt run`, `[sources.tcgdex.schedule]` in `config/sources.toml`): it reads the `en` and `es` set lists and fetches only sets that are new or whose `cardCount.total` changed (skip rule, TD-015). About 2 requests on a quiet day, about 400 on a release day; scheduled budget 2,000 requests / 45 min. The full import is never automatic: manual `cmt catalog import --source tcgdex` only (option a), with the manual budget. |
 | Owner module | `catalog` (adapter in `infrastructure/sources/tcgdex/`) |
 | Verdict | ALLOWED (robots.txt reading accepted by the Owner 2026-12-08, OD-03) |
-| Health status | DISABLED (source health states arrive in P2; the import runs on demand with `cmt catalog import --source tcgdex`) |
+| Health status | Tracked in `source_health` (ADR-0005), shown by `cmt sources status`; scheduled by `cmt run` (ADR-0006) |
 
 ## Notes
 - **Catalog authority (ADR-0004):** `SET`; `SINGLE` in `en`, `es`. It may create canonical sets and singles; JP (`ja`) is not loaded in P01 (OD-01). Code: `CATALOG_AUTHORITIES` in `src/card_market_tracker/infrastructure/sources/authorities.py`.

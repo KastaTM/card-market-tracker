@@ -7,6 +7,7 @@ transaction belong to the caller.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,7 @@ from card_market_tracker.catalog.repositories import (
     ExternalIdMappingRepository,
     GameRepository,
     ProductRepository,
+    UnitStateRepository,
 )
 from card_market_tracker.infrastructure.db.models import (
     CandidateProductRow,
@@ -51,6 +53,7 @@ from card_market_tracker.infrastructure.db.models import (
     ExternalIdMappingRow,
     GameRow,
     ProductRow,
+    SourceUnitStateRow,
 )
 
 
@@ -415,6 +418,25 @@ class SqlCandidateProductRepository:
         self._session.flush()
 
 
+class SqlUnitStateRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def fingerprints(self, source: str) -> dict[str, str]:
+        statement = select(SourceUnitStateRow.unit_key, SourceUnitStateRow.fingerprint).where(
+            SourceUnitStateRow.source_id == source
+        )
+        return {key: fingerprint for key, fingerprint in self._session.execute(statement).all()}
+
+    def record(self, source: str, unit_key: str, fingerprint: str, at: datetime) -> None:
+        self._session.merge(
+            SourceUnitStateRow(
+                source_id=source, unit_key=unit_key, fingerprint=fingerprint, completed_at=at
+            )
+        )
+        self._session.flush()
+
+
 if TYPE_CHECKING:
 
     def _implements_protocols(session: Session) -> None:
@@ -424,3 +446,4 @@ if TYPE_CHECKING:
         _products: ProductRepository = SqlProductRepository(session)
         _mappings: ExternalIdMappingRepository = SqlExternalIdMappingRepository(session)
         _candidates: CandidateProductRepository = SqlCandidateProductRepository(session)
+        _unit_state: UnitStateRepository = SqlUnitStateRepository(session)

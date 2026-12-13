@@ -28,7 +28,7 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 - Logging rules that keep secrets out of logs:
   - Never log a pydantic `ValidationError` as-is (`str(exc)`, `log.exception`): it contains the input values. Log the field names, e.g. `exc.errors(include_input=False)`.
   - The JSON handler sits on the root logger, so third-party loggers reach it. A library that logs URLs or headers containing secrets (for example `httpx`/`httpcore` logging the Telegram bot URL) must be set to `WARNING` or redacted in the increment that introduces it.
-- Metrics: the §6.6 baseline catalog lives in memory in `infrastructure/metrics.py`; no exporter yet (TD-004).
+- Metrics: the §6.6 baseline catalog lives in memory in `infrastructure/metrics.py`. There is no exporter: `cmt run` logs every metric with its samples as one `metrics_snapshot` event every 15 minutes (PSC-06, ADR-0006); counters restart at zero with the process.
 - Source clients: `httpx`/`httpcore` loggers are set to `WARNING` by `configure_logging`, so request URLs and headers never reach the logs.
 
 ## Catalog (P01)
@@ -41,15 +41,27 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 
 ## Source adapters and health (P02)
 
-Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-scheduling.md); the scheduler arrives in INC-02-07.
+Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-scheduling.md).
 
-- **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, and later the schedules. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
+- **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, the schedules, and the `[scheduler]` table. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
 - **Framework** (`infrastructure/sources/framework.py`): a `SourceAdapter` returns a `RunResult` from `run(ctx)`. `Runner.run` gates on health (`DISABLED` → `SKIPPED_DISABLED`, no client built), writes `last_started_at`, calls the adapter inside `try/except`, classifies the outcome (`RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLED`, `ABORTED_SHUTDOWN`), records health in its own transaction and always returns. Zero `items_seen` is `EMPTY_RESULT`. `ctx.unit(name)` contains unit-scoped failures (`INVALID_PAYLOAD`, `SCHEMA_CHANGED`, `EMPTY_RESULT`) under the adapter's `continue` or `stop` policy; every other category ends the run. The run log nests the adapter's counts under `counts`. `stop_on_signals` makes SIGINT and SIGTERM set the run's stop event, so a manual run ends `ABORTED_SHUTDOWN` and is still recorded.
 - **Requests** (`infrastructure/sources/budget.py`): the runner wraps each run's `SourceClient` in a `BudgetedClient`. At most 3 attempts per request, only for network errors, 429 and 5xx; delay `2 s * 2^(n-1) * U(0.5, 1.0)` from the run's seeded random source; a `Retry-After` (seconds or HTTP date) longer than that replaces it. A `Retry-After` over 300 s or over the time left ends the run `RATE_LIMITED` and sets `next_allowed_at = now + min(Retry-After, 24 h)`; until then the runner refuses the source (`RATE_LIMITED`, no request, health unchanged). The request budget (every attempt and redirect hop) and the time budget (monotonic) are checked before each attempt and by `ctx.check_stop()`; a spent budget is `BUDGET_EXCEEDED`. Every wait (backoff, `Retry-After`, minimum interval) is on the run's stop event.
 - **Source client limits** (`infrastructure/http.py`): a 30 s total deadline per request, redirects and body read included; clients of one host share one minimum-interval limiter (`HOST_LIMITER`).
 - **Single writer** (`infrastructure/db/write_lock.py`): every write transaction (`SqlUnitOfWork`, `SqlSourceHealthStore.update`) takes one in-process `threading.Lock` with a 30 s timeout (a nested write on one thread times out too) (`StorageLockError`, `STORAGE_ERROR`). The write commands (`db upgrade`, `catalog import`, `sources enable|disable`) hold the cross-process lock on `<data dir>/cmt.writer.lock` and exit 1 with `STORAGE_ERROR` while another writer holds it; read-only commands never take it.
 - **Health** (`infrastructure/sources/health.py`, table `source_health`, migration `0004`): states `HEALTHY`, `DEGRADED` (1 failure), `FAILED` (3), `DISABLED` (two `ACCESS_BLOCKED` runs in a row, or the Owner). One success returns `DEGRADED` or `FAILED` to `HEALTHY`; only `cmt sources enable` leaves `DISABLED`. Transitions log `system.SOURCE_DEGRADED`, `system.ADAPTER_FAILING` (at 3, then every 3), `system.SOURCE_RECOVERED`, `system.SOURCE_DISABLED` and `system.SOURCE_ENABLED`, with a `system_event` field; nothing is delivered in P2.
 - **Metrics and logs:** `collector_runs_total{source}`, `collector_failures_total{source, error_category}`, `adapter_duration_seconds{source}`; `SourceClient` keeps counting `provider_requests_total` and `provider_errors_total{category}`. `collector.run.started`, `.completed`, `.failed`, `.aborted`, `.skipped` and `.deferred` carry the `run_id` as a field; `collector.retry_after.capped` logs a `Retry-After` above 24 h.
+
+- **Skip rule** (TCGdex, TD-015): each stored set records a fingerprint, its `cardCount.total` per language from the set lists, in `source_unit_state` (migration `0006`), in the same transaction as the set. The scheduled delta resync skips a set whose fingerprint is unchanged, so a quiet night costs the two set lists and a run stopped by `BUDGET_EXCEEDED` continues the next night. The manual import never skips; a `--set` import records no fingerprint.
+
+## Scheduler (P02)
+
+Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/run.py`, loop in `infrastructure/sources/scheduler.py`).
+
+- **Start-up checks**, in order: config valid (an enabled schedule needs an adapter: only `tcgdex` has one), data dir writable, clock not behind the latest `source_health.updated_at` (waits at most 15 min, measured on the monotonic clock, then `scheduler.clock_check_expired`), database at head, writer lock taken. A failed check never exits: `scheduler.not_ready` at ERROR every 5 minutes, recheck every 60 s. Then interrupted runs (started, never finished) are recorded `FAILED` / `INTERNAL_ERROR`, reason `interrupted`, and `scheduler.ready` is logged.
+- **Planning:** `daily` (`at`, UTC) or `interval` (anchored at 2026-01-01 00:00 UTC) due times, plus a fresh uniform offset in `[-jitter, +jitter]`. A due time is done once a run started at or after `due - jitter`. Missed due times collapse into one run 60 s after start-up plus `[0, +jitter]`; a source that never ran waits for its next due time. A source with `next_allowed_at` in the future is deferred to it (`schedule.deferred`).
+- **Loop:** the main thread wakes at least every 60 s and recomputes from the wall clock; runs execute in a thread pool of `max_concurrent_runs` (default 2); a source still running when it comes due again is skipped (`schedule.skipped_overlap` with the running `run_id`). Each run goes through the `Runner` with the scheduled budget; the TCGdex job is the delta resync.
+- **Shutdown:** SIGTERM or SIGINT sets the stop event that every run checks; queued runs are cancelled; running ones get `shutdown_grace_seconds` (35 s), then exit 0 (`scheduler.stopped`), or `scheduler.shutdown.forced` and `os._exit(1)`. Compose `stop_grace_period` is 45 s.
+- **Runbook:** [`runbooks/scheduler.md`](runbooks/scheduler.md) (first deployment, writes while the service runs).
 
 ## Persistence
 
@@ -61,6 +73,7 @@ Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-schedul
 | Command | Does | Exit codes |
 |---|---|---|
 | `cmt --version` | prints the version | 0 |
+| `cmt run` | the scheduler, until SIGTERM; holds the writer lock; waits (never exits) while a start-up check fails | 0 after a clean stop, 1 forced stop, 2 bad settings |
 | `cmt healthcheck` | JSON health status | 0 healthy, 1 unhealthy, 2 config |
 | `cmt db upgrade` | backs up an existing database, checks it, migrates to head; holds the writer lock | 0, 1 `STORAGE_ERROR` |
 | `cmt db current` | prints the current revision | 0, 1 |

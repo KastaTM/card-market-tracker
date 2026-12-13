@@ -1,6 +1,7 @@
 """TCGdex catalog import on the adapter framework (ADR-0005, P02 AC-08, closes TD-010/TD-013).
 
-One set is one unit. The policy is `stop`, as in P01: the first failed set ends the
+One set is one unit; `delta=True` is the scheduled resync, which skips unchanged
+sets (TD-015). The policy is `stop`, as in P01: the first failed set ends the
 run, and sets already stored stay. The runner gates on health, wraps the client in
 the run's budgets and retries, records health and metrics, and never raises.
 """
@@ -37,9 +38,11 @@ class TcgdexAdapter:
         service: CatalogService,
         *,
         set_id: str | None = None,
+        delta: bool = False,
         languages: tuple[TcgdexLanguage, ...] = LANGUAGES,
     ) -> None:
         self._service, self._set_id, self._languages = service, set_id, languages
+        self._delta = delta  # the scheduled resync: skip unchanged sets (OD-10, TD-015)
         self.counts = ImportCounts()
         self.current_set: str | None = None  # the set being imported when the run ended
         self.error: BaseException | None = None  # what ended the run, for the CLI's log
@@ -63,15 +66,21 @@ class TcgdexAdapter:
 
         try:
             self.counts = importer.run(
-                self._set_id, unit=unit, check_stop=ctx.check_stop, record_duration=False
+                self._set_id,
+                unit=unit,
+                check_stop=ctx.check_stop,
+                record_duration=False,
+                skip_unchanged=self._delta,
             )
         except Exception as error:
             if self.error is None:  # e.g. the set list, outside any unit
                 self.error = error
             raise
         counts = self.counts
+        # A quiet delta skips every set but still read them in the lists (ADR-0005).
         return RunResult(
-            items_seen=counts.sets + counts.excluded_sets,
+            items_seen=counts.sets + counts.excluded_sets + counts.skipped_sets,
             units_done=counts.sets + counts.excluded_sets,
+            units_skipped=counts.skipped_sets,
             counts=asdict(counts),
         )

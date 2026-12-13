@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from card_market_tracker.catalog.entities import (
@@ -100,6 +101,18 @@ class CandidateProductRepository(Protocol):
         ...
 
 
+class UnitStateRepository(Protocol):
+    """What a source last stored per unit, for its skip rule (ADR-0005, TD-015)."""
+
+    def fingerprints(self, source: str) -> dict[str, str]:
+        """Unit key -> fingerprint, for every unit of `source` stored so far."""
+        ...
+
+    def record(self, source: str, unit_key: str, fingerprint: str, at: datetime) -> None:
+        """Insert or replace the unit's fingerprint, in the caller's transaction."""
+        ...
+
+
 @dataclass(frozen=True)
 class CatalogRepositories:
     """Every catalog repository, bound to one transaction."""
@@ -109,6 +122,7 @@ class CatalogRepositories:
     products: ProductRepository
     mappings: ExternalIdMappingRepository
     candidates: CandidateProductRepository
+    unit_state: UnitStateRepository
 
 
 class UnitOfWork(Protocol):

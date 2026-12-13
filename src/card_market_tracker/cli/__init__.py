@@ -1,5 +1,6 @@
 """`cmt` command line: `--version`, `healthcheck` (P00 AC-11), `db upgrade` / `db current`,
-`catalog import` (P01 AC-13), `sources status|enable|disable` (P02 AC-07, ADR-0005).
+`catalog import` (P01 AC-13), `sources status|enable|disable` (P02 AC-07, ADR-0005),
+`run`, the long-running scheduler (P02 AC-11, ADR-0006; `cli/run.py`).
 
 Exit codes: 0 ok, 1 unhealthy or failed, 2 configuration or usage error.
 """
@@ -10,7 +11,6 @@ import argparse
 import json
 import logging
 import sqlite3
-import tempfile
 import threading
 from collections.abc import Sequence
 from contextlib import ExitStack
@@ -23,6 +23,8 @@ from alembic.util.exc import CommandError as AlembicError
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from card_market_tracker.cli import run
+from card_market_tracker.cli.run import check_data_dir
 from card_market_tracker.infrastructure.config import Settings, load_settings
 from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
@@ -73,6 +75,7 @@ def _parser() -> argparse.ArgumentParser:
         "--version", action="version", version=f"cmt {version('card-market-tracker')}"
     )
     commands = parser.add_subparsers(dest="command")
+    commands.add_parser("run", help="run the scheduler until SIGTERM (container CMD)")
     commands.add_parser("healthcheck", help="print a JSON health status; exit 0 healthy, 1 not")
     db = commands.add_parser("db", help="database migrations")
     db_commands = db.add_subparsers(dest="db_command")
@@ -99,19 +102,8 @@ def _set_id(value: str) -> str:
     return value.strip()
 
 
-def _check_data_dir(path: Path) -> dict[str, object]:
-    if not path.is_dir():
-        return {"ok": False, "path": str(path), "detail": "missing or not a directory"}
-    try:
-        with tempfile.NamedTemporaryFile(dir=path, prefix=".cmt-healthcheck-"):
-            pass
-    except OSError as exc:
-        return {"ok": False, "path": str(path), "detail": f"not writable: {exc.strerror}"}
-    return {"ok": True, "path": str(path)}
-
-
 def _healthcheck(settings: Settings, run_id: str) -> int:
-    checks = {"data_dir": _check_data_dir(settings.data_dir)}
+    checks = {"data_dir": check_data_dir(settings.data_dir)}
     healthy = all(check["ok"] for check in checks.values())
     status = {
         "status": "ok" if healthy else "unhealthy",
@@ -175,6 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _catalog_import(args.source, args.set_id, settings.data_dir)
     if args.command == "sources":
         return _sources(args.sources_command, getattr(args, "source_id", None), settings.data_dir)
+    if args.command == "run":
+        return run.serve(settings, client_factory=lambda source: source_client(source))
     return _healthcheck(settings, run_id)
 
 

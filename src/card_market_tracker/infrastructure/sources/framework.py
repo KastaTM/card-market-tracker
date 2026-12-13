@@ -262,13 +262,15 @@ class Runner:
         budget: Budget | None = None,
         uow: object | None = None,
         stop_event: threading.Event | None = None,
+        run_id: str | None = None,
     ) -> RunReport:
         """Run `adapter` once. With `client_factory`, its client is wrapped in a
         `BudgetedClient` with `budget`, which is then required. `uow` is the adapter's unit
-        of work for writes (ADR-0005); its transactions take the in-process write lock."""
+        of work for writes (ADR-0005); its transactions take the in-process write lock.
+        `run_id` lets the scheduler name a run before it starts (ADR-0006 overlap log)."""
         if client_factory is not None and budget is None:
             raise ValueError("a run that makes requests needs a budget (ADR-0005)")
-        source, run_id = adapter.source_id, new_run_id()
+        source, run_id = adapter.source_id, run_id or new_run_id()
         stop_event = stop_event or threading.Event()
         base = {"run_id": run_id, "source": source}
         # 1. Gate and 2. start, atomically: a DISABLED source makes no request, builds no

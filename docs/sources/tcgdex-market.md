@@ -9,7 +9,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Terms of service notes | No terms page (see [`tcgdex.md`](tcgdex.md)). <https://tcgdex.dev/markets-prices> (read 2026-12-12) names the sources as Cardmarket (EUR) and TCGplayer (USD); Cardmarket refreshed daily; a provider is omitted when the card is not listed. No licence, attribution or storage terms for the pricing data. The MIT licence of `tcgdex/cards-database` does not mention prices. Checked 2026-12-12. |
 | robots.txt status | Same host as the catalog: `Disallow: /` aimed at crawlers, API use accepted by the Owner (OD-03). Checked 2026-12-08. |
 | Rate limit | None documented. Self-imposed: ≤ 1 request/s, sequential (current `tcgdex_policy`). One request per card. |
-| Polling interval | Proposed (OD-10): once a day, after 13:00 UTC, for a watchlist of sets only (see findings). |
+| Polling interval | Proposed (SPIKE-02-01): once a day, after 13:00 UTC, for a watchlist of sets only (see findings). Not decided: OD-10 (Owner, 2026-12-13) covered the TCGdex catalog only. `config/sources.toml` carries it as the market schedule with `enabled = false` (AC-11); `cmt run` refuses to start with it enabled while no adapter exists. |
 | Owner module | `observations` (adapter would live in `infrastructure/sources/tcgdex/`) |
 | Verdict | RESTRICTED (checked 2026-12-12) |
 | Health status | DISABLED (no adapter) |

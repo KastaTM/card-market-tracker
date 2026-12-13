@@ -277,3 +277,14 @@ class SourceHealthRow(Base):
     disabled_reason: Mapped[str | None] = mapped_column(Text)
     state_changed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class SourceUnitStateRow(Base):
+    """The fingerprint of a unit when it was last stored (ADR-0005 skip rule, TD-015)."""
+
+    __tablename__ = "source_unit_state"
+
+    source_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    unit_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    completed_at: Mapped[datetime] = mapped_column(UtcDateTime)

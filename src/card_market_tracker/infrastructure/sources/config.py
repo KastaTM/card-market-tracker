@@ -40,8 +40,13 @@ class Budgets(_Strict):
     manual: Budget
 
 
+MAX_JITTER_SECONDS = 900  # ADR-0006: at most 15 minutes and a quarter of the interval
+DAY_SECONDS = 86_400
+
+
 class Schedule(_Strict):
-    """Validated here; the scheduler that uses it is INC-02-07."""
+    """A source's schedule (ADR-0006), used by `cmt run`. `enabled = false` only stops the
+    scheduler from starting the source; health and manual runs are unchanged."""
 
     kind: Literal["daily", "interval"]
     at: Annotated[str, Field(pattern=_HH_MM)] | None = None
@@ -55,6 +60,9 @@ class Schedule(_Strict):
             raise ValueError("a daily schedule has `at` and no `every_seconds`")
         if self.kind == "interval" and (self.every_seconds is None or self.at is not None):
             raise ValueError("an interval schedule has `every_seconds` and no `at`")
+        period = DAY_SECONDS if self.every_seconds is None else self.every_seconds
+        if self.jitter_seconds > min(MAX_JITTER_SECONDS, period // 4):
+            raise ValueError("jitter_seconds is above 15 minutes or a quarter of the interval")
         return self
 
 

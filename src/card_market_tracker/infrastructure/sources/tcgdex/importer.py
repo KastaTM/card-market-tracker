@@ -1,5 +1,11 @@
 """TCGdex catalog import: fetch → contract validation → matching → store.
 
+Skip rule (ADR-0005, closes TD-015): each stored set records a fingerprint, the
+`cardCount.total` per language from the set lists. With `skip_unchanged` (the
+scheduled delta resync, OD-10) a set whose fingerprint is unchanged is skipped
+without a request, so a rerun after `BUDGET_EXCEEDED` continues instead of
+starting over. A `--set` import reads no set list and records no fingerprint.
+
 Per set: every payload (set detail and each card, in every language) is fetched
 and validated first; only then is one `BEGIN IMMEDIATE` transaction opened to
 apply the whole set, so a network or contract failure writes nothing and the
@@ -11,14 +17,16 @@ write lock is held briefly. A failure stops the run; sets already stored stay.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Protocol
 
-from card_market_tracker.catalog.repositories import UnitOfWork
+from card_market_tracker.catalog.repositories import UnitOfWork, UnitStateRepository
 from card_market_tracker.infrastructure.http import HttpPolicy, SourceClient, SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.metrics import CATALOG, Histogram
@@ -77,6 +85,7 @@ class ImportCounts:
     rejected: int = 0
     skipped_cards: int = 0  # listed by a set, 404 on fetch
     excluded_sets: int = 0  # in an excluded serie (TCG Pocket)
+    skipped_sets: int = 0  # unchanged since stored: skipped by the delta resync (TD-015)
 
     def add(self, other: ImportCounts) -> None:
         for name, value in asdict(other).items():
@@ -127,17 +136,24 @@ class TcgdexImporter:
         unit: Callable[[str], AbstractContextManager[None]] = _no_unit,
         check_stop: Callable[[], None] = _no_stop,
         record_duration: bool = True,
+        skip_unchanged: bool = False,
     ) -> ImportCounts:
         """Import one set or every set. On the framework, `unit` and `check_stop` come from
-        the run context and the runner records the duration (`record_duration=False`)."""
+        the run context and the runner records the duration (`record_duration=False`).
+        `skip_unchanged` skips listed sets whose fingerprint matches the stored one."""
         started = time.monotonic()
         totals = ImportCounts()
         status = "failed"
         try:
-            for current in [set_id] if set_id else self._set_ids():
+            listed: dict[str, str | None] = {set_id: None} if set_id else self._listed_sets()
+            stored = self._stored_fingerprints() if skip_unchanged else {}
+            for current, fingerprint in listed.items():
+                if fingerprint is not None and stored.get(current) == fingerprint:
+                    totals.skipped_sets += 1
+                    continue
                 with unit(current):
                     check_stop()  # inside the unit: a stop names the set it prevented
-                    counts = self._store(self._fetch(current))
+                    counts = self._store(self._fetch(current), fingerprint)
                     totals.add(counts)
                     log.info(
                         "catalog.import.set.completed",
@@ -168,15 +184,24 @@ class TcgdexImporter:
         except SourceRequestError as error:
             raise CatalogImportError(error.category, str(error)) from error
 
-    def _set_ids(self) -> list[str]:
-        ids: list[str] = []
+    def _listed_sets(self) -> dict[str, str | None]:
+        """Set id -> fingerprint, in listing order (`en` first)."""
+        counts: dict[str, dict[str, int]] = {}
         for language in self._languages:
             try:
                 sets = parse_set_list(self._get(f"/{language}/sets"))
             except (EmptyResult, InvalidPayload) as error:
                 raise _contract_error(error) from error
-            ids.extend(s.id for s in sets if s.id not in ids)
-        return ids
+            for summary in sets:
+                counts.setdefault(summary.id, {})[language] = summary.cardCount.total
+        return {
+            set_id: json.dumps(totals, sort_keys=True, separators=(",", ":"))
+            for set_id, totals in counts.items()
+        }
+
+    def _stored_fingerprints(self) -> dict[str, str]:
+        with self._uow.transaction() as repos:
+            return repos.unit_state.fingerprints(SOURCE)
 
     def _fetch(self, set_id: str) -> _SetBatch:
         batch = _SetBatch(set_id)
@@ -261,8 +286,12 @@ class TcgdexImporter:
         except (EmptyResult, InvalidPayload) as error:
             raise _contract_error(error, set_id) from error
 
-    def _store(self, batch: _SetBatch) -> ImportCounts:
+    def _store(self, batch: _SetBatch, fingerprint: str | None = None) -> ImportCounts:
+        """Apply the set in one transaction; the fingerprint is recorded in the same one."""
         if batch.excluded:
+            if fingerprint is not None:
+                with self._uow.transaction() as repos:
+                    self._record(repos.unit_state, batch.set_id, fingerprint)
             return ImportCounts(excluded_sets=1)
         counts = ImportCounts(sets=1, skipped_cards=batch.skipped_cards)
         processed = catalog_counter("products_processed_total")
@@ -290,6 +319,8 @@ class TcgdexImporter:
                             counts.candidates += 1
                         else:
                             counts.rejected += 1
+                if fingerprint is not None:
+                    self._record(repos.unit_state, batch.set_id, fingerprint)
         except (InvalidSetRecord, InvalidPayload) as error:
             raise CatalogImportError(
                 ErrorCategory.INVALID_PAYLOAD, str(error), set_id=batch.set_id
@@ -298,6 +329,10 @@ class TcgdexImporter:
         processed.inc(counts.fetched, source=SOURCE)
         detected.inc(counts.created, source=SOURCE)
         return counts
+
+    @staticmethod
+    def _record(state: UnitStateRepository, set_id: str, fingerprint: str) -> None:
+        state.record(SOURCE, set_id, fingerprint, datetime.now(UTC))
 
 
 def _contract_error(
