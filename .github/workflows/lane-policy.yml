@@ -1,10 +1,12 @@
 name: lane-policy
 
-# P02 AC-01: exactly one lane: label; lane:A also needs the Orchestrator review
-# (label orchestrator:reviewed + an "Orchestrator review:" comment after the head commit).
-# Labels reruns it; a new push (synchronize) invalidates an earlier review.
+# P02 AC-01, hardened by PSC-07 (AC-14): exactly one lane: label; lane:A also needs the label
+# orchestrator:reviewed and the latest trusted "Orchestrator review: <head SHA> ACCEPTED" comment.
+# pull_request_target runs this file and scripts/lane_policy.py from the BASE branch: the job never
+# checks out, installs or runs PR code, so a PR cannot change the check that judges it.
+# Labels rerun it; a new push (synchronize) or a later verdict invalidates an earlier review.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
@@ -21,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # No `ref`: under pull_request_target this is the base branch, never the PR head.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
