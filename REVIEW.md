@@ -21,6 +21,7 @@ These rules are for the `reviewer` subagent ([`.claude/agents/reviewer.md`](.cla
   - Least-privilege permissions.
   - No new dependency without approval.
   - Threat model updated if the attack surface changed.
+- **Gates:** `coverage-baseline.json` only moves up. A lowered baseline, a new `omit` or `exclude` in `[tool.coverage]`, a new `# pragma: no cover`, or any change that weakens `scripts/gates.py` is a defect unless the brief asks for it.
 - **Boundaries:** domain modules never import `infrastructure` or `cli`.
 - **Docs and debt:** ADRs, data contracts, `TECHNICAL_DEBT.md` and `STATUS.md` are updated where the change requires it. A deliberate shortcut needs a debt row, never a bare TODO.
 - **Evidence over claims:** when the author reports a command or gate as run, check that it really passes, and run it yourself where you can. List anything you could not verify as "not verified".

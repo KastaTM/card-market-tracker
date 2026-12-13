@@ -475,7 +475,7 @@ def test_migration_0003_leaves_catalog_tables_and_data_untouched(tmp_path: Path)
     with Session(engine) as session, session.begin():
         product_id = _add_product(session)
     before = _schema_of(engine, "game", "card_set", "product")
-    migrate.upgrade(engine)
+    migrate.upgrade(engine, "0003")  # 0005 adds `updated_at` to card_set and product
     assert _schema_of(engine, "game", "card_set", "product") == before
     with Session(engine) as session, session.begin():
         SqlExternalIdMappingRepository(session).add(_mapping())

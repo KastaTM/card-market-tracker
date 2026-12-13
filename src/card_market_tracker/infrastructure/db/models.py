@@ -1,4 +1,4 @@
-"""SQLAlchemy tables of the catalog (ADR-0003).
+"""SQLAlchemy tables of the catalog (ADR-0003) and of source health (ADR-0005).
 
 Alembic autogenerate compares against `Base.metadata`, but it ignores `CHECK`s,
 partial-index `WHERE`s and `AUTOINCREMENT`; `test_migrated_schema_sql_matches_models`
@@ -36,6 +36,7 @@ from card_market_tracker.catalog.enums import (
     Region,
 )
 from card_market_tracker.infrastructure.db.types import IsoDate, JsonObject, UtcDateTime
+from card_market_tracker.infrastructure.sources.health import DisabledReason, HealthState
 
 # Stable constraint names, so migrations can drop and recreate them on SQLite.
 NAMING_CONVENTION = {
@@ -86,6 +87,8 @@ class CardSetRow(Base):
     release_date: Mapped[date | None] = mapped_column(IsoDate)
     first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
     first_seen_source: Mapped[str] = mapped_column(Text)
+    # Nullable in SQLite only (migration 0005); the application always writes it.
+    updated_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class SingleVariantRow(Base):
@@ -177,6 +180,8 @@ class ProductRow(Base):
     exclusivity: Mapped[str | None] = mapped_column(Text)
     msrp_amount_minor: Mapped[int | None] = mapped_column(Integer)
     msrp_currency: Mapped[str | None] = mapped_column(Text)
+    # Last: migration 0005 appends it. Nullable in SQLite only; the application always writes it.
+    updated_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 _ENTITY_REFERENCE = (
@@ -244,3 +249,31 @@ class CandidateProductRow(Base):
     linked_product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
     first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
     last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class SourceHealthRow(Base):
+    """One row per source (ADR-0005 "Persisted"); no row means `HEALTHY`."""
+
+    __tablename__ = "source_health"
+    __table_args__ = (
+        _one_of("state", HealthState),
+        _one_of("disabled_reason", DisabledReason),
+        CheckConstraint("(state = 'DISABLED') = (disabled_reason IS NOT NULL)", name="disabled"),
+        CheckConstraint(
+            "typeof(consecutive_failures) = 'integer' AND consecutive_failures >= 0",
+            name="consecutive_failures",
+        ),
+    )
+
+    source_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    state: Mapped[str] = mapped_column(Text)
+    consecutive_failures: Mapped[int] = mapped_column(Integer)
+    last_started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_failure_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_failure_category: Mapped[str | None] = mapped_column(Text)
+    next_allowed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    disabled_reason: Mapped[str | None] = mapped_column(Text)
+    state_changed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)

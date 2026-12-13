@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "catalog" / "tcgdex"
+# The child runs in a temp dir; ADR-0006 resolves the sources file against the working
+# directory, so point it at the repo's file (INC-02-04, Owner 2026-12-12).
+SOURCES_FILE = Path(__file__).resolve().parents[2] / "config" / "sources.toml"
 
 # Runs in the child: no network at all, then the real CLI with a mock transport.
 DRIVER = """
@@ -63,7 +66,7 @@ def _run(args: list[str], data_dir: Path) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if not k.startswith("CMT_")}
     return subprocess.run(
         [sys.executable, *args],
-        env={**clean, "CMT_DATA_DIR": str(data_dir)},
+        env={**clean, "CMT_DATA_DIR": str(data_dir), "CMT_SOURCES_FILE": str(SOURCES_FILE)},
         cwd=data_dir,
         capture_output=True,
         text=True,

@@ -44,7 +44,7 @@ The natural key (ADR-0003) is `set` + `product_type` + `language` + `region` + `
 - Violations: an unknown field; a missing required field; an explicit `null` (omit the field instead); a duplicated JSON key; a value outside the rules above; non-UTF-8 or invalid JSON (`NaN` and `Infinity` included); a file over 1 MB, unreadable, or not a regular file; an entry ID or a natural key used twice, in the same or another file.
 - No entries at all, or no directory, is `EMPTY_RESULT`.
 - A valid entry goes through the matching engine (ADR-0004) in one transaction for the whole import. A set that is not in the catalog makes the entry a candidate (`SET_NOT_FOUND`); import the set from TCGdex first.
-- Re-running is idempotent: an entry already mapped is linked, not created again. Changing `name`, `msrp` or other non-key attributes of an existing entry is not applied yet (TD-009, P2). Changing a natural-key field of an existing `id` links the `id` to its first product; give the new SKU a new `id`.
+- Re-running is idempotent: an entry already mapped is linked, not created again. A changed `name`, `msrp` or `release_date` of an existing entry updates the product (this source is the sealed authority, ADR-0004); a missing value never clears a stored one, and `exclusivity` and `lifecycle` are never updated (P02, INC-02-04). Changing a natural-key field of an existing `id` links the `id` to its first product; give the new SKU a new `id`.
 
 ## Compatibility
 Breaking (a new version, Lane A): removing or renaming a field, making an optional field required, narrowing allowed values, changing the meaning of `id`. Adding an optional field or a new enum value that the domain already has is a revision of V1, recorded here.

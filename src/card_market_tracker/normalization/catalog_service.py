@@ -1,5 +1,10 @@
 """Applies matching outcomes to the catalog (ADR-0004, with the Owner's INC-01-05 clarifications).
 
+A link from an entity's authority source also updates its non-key attributes (TD-009,
+P02 AC-08; Owner rules of 2026-12-12): name, release date, and rarity (single) or MSRP
+(sealed). A missing value never clears a stored one; `updated_at` moves only on a real
+change. Any other source never changes them.
+
 The caller owns the transaction: open one with `UnitOfWork.transaction()` and
 call `apply_set` / `apply_product` for every record of an import inside it, so a
 failure rolls the whole batch back.
@@ -26,6 +31,7 @@ from card_market_tracker.catalog.money import Money
 from card_market_tracker.catalog.repositories import CatalogRepositories
 from card_market_tracker.normalization.matching import (
     Authorities,
+    AuthorityScope,
     CreateCanonical,
     LinkExisting,
     MatchOutcome,
@@ -98,13 +104,24 @@ class CatalogService:
         self._clock = clock
 
     def apply_set(
-        self, repos: CatalogRepositories, record: SetMatchInput, attributes: SetAttributes
+        self,
+        repos: CatalogRepositories,
+        record: SetMatchInput,
+        attributes: SetAttributes,
+        *,
+        update_attributes: bool = True,
     ) -> ApplyResult:
-        """Match and apply a set record. Raises `InvalidSetRecord` (the caller rolls back)."""
+        """Match and apply a set record. Raises `InvalidSetRecord` (the caller rolls back).
+
+        `update_attributes=False` links without updating: for a record that does not name
+        the set (TCGdex: every language after the first one of a set).
+        """
         outcome = match_set(record, repos=repos, authorities=self._authorities)
         now = self._clock()
         if isinstance(outcome, LinkExisting):
             self._add_mapping(repos, record, outcome, outcome.canonical_id, now)
+            if update_attributes and self._authorities.covers(record.source, AuthorityScope.SET):
+                self._update_set(repos, outcome.canonical_id, attributes, now)
             return ApplyResult(outcome, Applied.LINKED, outcome.canonical_id)
         key = outcome.key
         if not isinstance(key, SetKey) or key.game.id is None:
@@ -155,6 +172,7 @@ class CatalogService:
         if isinstance(outcome, LinkExisting):
             product_id = outcome.canonical_id
             applied = Applied.LINKED
+            self._update_product(repos, record.source, product_id, attributes, now)
         else:
             product = repos.products.add(self._new_product(record, outcome, attributes, now))
             product_id = _stored_id(product.id)
@@ -173,6 +191,52 @@ class CatalogService:
         return ApplyResult(
             outcome, applied, product_id, None if candidate is None else candidate.id
         )
+
+    @staticmethod
+    def _update_set(
+        repos: CatalogRepositories, set_id: int, attributes: SetAttributes, now: datetime
+    ) -> None:
+        stored = repos.sets.get(set_id)
+        if stored is None:
+            raise ValueError(f"linked set {set_id} does not exist")
+        changed = replace(
+            stored,
+            name=attributes.name,
+            release_date=_keep_if_missing(attributes.release_date, stored.release_date),
+        )
+        if changed != stored:
+            repos.sets.update_attributes(replace(changed, updated_at=now))
+
+    def _update_product(
+        self,
+        repos: CatalogRepositories,
+        source: str,
+        product_id: int,
+        attributes: SingleAttributes | SealedAttributes,
+        now: datetime,
+    ) -> None:
+        stored = repos.products.get(product_id)
+        if stored is None:
+            raise ValueError(f"linked product {product_id} does not exist")
+        scope = AuthorityScope.SINGLE if isinstance(stored, Single) else AuthorityScope.SEALED
+        if not self._authorities.covers(source, scope, stored.language):
+            return  # ADR-0004: only the entity's authority updates non-key attributes
+        release_date = _keep_if_missing(attributes.release_date, stored.release_date)
+        changed: Product
+        if isinstance(stored, Single):
+            if not isinstance(attributes, SingleAttributes):
+                raise TypeError("attributes do not match the linked product's kind")
+            rarity = _keep_if_missing(attributes.rarity, stored.rarity)
+            changed = replace(
+                stored, name=attributes.name, release_date=release_date, rarity=rarity
+            )
+        else:
+            if not isinstance(attributes, SealedAttributes):
+                raise TypeError("attributes do not match the linked product's kind")
+            msrp = _keep_if_missing(attributes.msrp, stored.msrp)
+            changed = replace(stored, name=attributes.name, release_date=release_date, msrp=msrp)
+        if changed != stored:
+            repos.products.update_attributes(replace(changed, updated_at=now))
 
     @staticmethod
     def _add_mapping(
@@ -278,3 +342,8 @@ class CatalogService:
             )
         )
         return ApplyResult(outcome, Applied.CANDIDATE, candidate_id=added.id)
+
+
+def _keep_if_missing[T](incoming: T | None, stored: T | None) -> T | None:
+    """A missing value is no information: it never clears a stored one."""
+    return stored if incoming is None else incoming
