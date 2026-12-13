@@ -31,6 +31,6 @@ COPY config/ ./config/
 USER 10001:10001
 VOLUME ["/data"]
 HEALTHCHECK --interval=60s --timeout=10s --start-period=10s --retries=3 CMD ["cmt", "healthcheck"]
-# No long-running service exists yet (scheduler arrives in P2): keep the container
-# alive so the health check can run (TD-005).
-CMD ["sleep", "infinity"]
+# The scheduler (ADR-0006, closes TD-005). Until `cmt db upgrade` has run it stays in a
+# not-ready wait and logs `scheduler.not_ready`; it never exits on a failed check.
+CMD ["cmt", "run"]

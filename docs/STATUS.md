@@ -14,13 +14,15 @@ Next action: Executor runs INC-02-09 (PSC-07); Owner runs O-1 and decides OD-10 
 | INC-02-04 — TCGdex on the framework + authority updates | A | merged | #50 | Closes TD-009, TD-010, TD-013; opens TD-015…017; migration 0005 (`updated_at` on `card_set`, `product`) |
 | INC-02-05 — Market data contract v1 | A | blocked | — | No ALLOWED EUR market source (contract: Owner Decisions). Unblock: OD-07 picks an ALLOWED source, or an Owner-approved contract amendment |
 | INC-02-06 — Market adapter and `cmt market fetch` | A | blocked | — | Same blocker as INC-02-05 |
-| INC-02-07 — Scheduler `cmt run` + container entry point | A | planned | — | Closes TD-005, TD-004 (PSC-06) |
+| INC-02-07 — Scheduler `cmt run` + container entry point | A | in review | — | OD-10 decided by the Owner 2026-12-13 (delta daily 04:00 UTC ± 15 min; full import manual only), recorded in `docs/sources/tcgdex.md`; closes TD-004, TD-005, TD-015; migration 0006 `source_unit_state` (approved scope change) |
 
 P01 increments and evidence: docs/phases/P01-catalog/report.md (incl. RW-01 addendum) and decision.md. P00: docs/phases/P00-foundation/.
 
 Scope change APPROVED with OD-08 (Owner, 2026-12-12, PR #46): `cmt sources enable|disable <id>` is added to INC-02-03; ADR-0005 needs it to leave `DISABLED` (context §10).
 
 Proposed scope change APPROVED (Owner, 2026-12-12): INC-02-04 adds migration 0005 (`updated_at` on `card_set` and `product`) for AC-08, the first language names a TCGdex set, a missing value never clears a stored one, and the P01 CLI subprocess test sets `CMT_SOURCES_FILE` (ADR-0006 resolves the file against the working directory). Consequence recorded with it: `test_migration_0003_leaves_catalog_tables_and_data_untouched` now upgrades to `0003`, not head, because 0005 alters those tables.
+
+Proposed scope change APPROVED (Owner, 2026-12-13): INC-02-07 adds the TCGdex skip rule (TD-015) with migration 0006 (`source_unit_state`: the `cardCount` fingerprint per stored set, written in the set's transaction); the market schedule ships as `[sources.tcgdex-market]` with `enabled = false` and no adapter.
 
 Open rework: none
 Blockers / waiting on Owner: merge of PR #44 = approval of PSC-08 (one Executor session chains ready increments; AGENTS.md, context 2.5); TD-015 confirmation; O-1 (add `lane-policy` to required checks); OD-07 (no ALLOWED market source: choose a route or amend the contract); OD-10 (cadence, unblocks INC-02-07); PSC-02, PSC-03, PSC-05; PSC-S1, PSC-S2, PSC-S4; GitHub 2FA; region for English sealed products; ADR-0002 foreign-keys exception before the first table rebuild.

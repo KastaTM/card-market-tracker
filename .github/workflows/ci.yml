@@ -49,6 +49,22 @@ jobs:
           done
           echo "$out" | grep -F '"backup": "/data/backups/pre-migration-'
           docker image inspect --format '{{json .Config.Healthcheck.Test}}' cmt:ci | grep -F '"cmt","healthcheck"'
+          # The container CMD is the scheduler (P02 AC-11): on the migrated volume it must
+          # leave the not-ready wait (`scheduler.ready`, ADR-0006), stay healthy and stop on
+          # SIGTERM with exit 0. The shipped config starts TCGdex only at its next 04:00 UTC
+          # due time, so no request is expected here.
+          docker run --detach --name cmt-run --init --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true --volume cmt-smoke-db:/data cmt:ci
+          for _ in $(seq 1 30); do
+            if docker logs cmt-run 2>&1 | grep -F '"event": "scheduler.ready"'; then break; fi
+            sleep 1
+          done
+          docker logs cmt-run 2>&1 | grep -F '"event": "scheduler.ready"'
+          docker exec cmt-run cmt healthcheck
+          docker stop --time 45 cmt-run
+          test "$(docker inspect --format '{{.State.ExitCode}}' cmt-run)" = "0"
+          docker logs cmt-run 2>&1 | grep -F '"event": "scheduler.stopped"'
+          docker rm cmt-run
         env:
           PLATFORM: ${{ matrix.platform }}
 

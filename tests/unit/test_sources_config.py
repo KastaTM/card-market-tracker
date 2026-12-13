@@ -48,7 +48,43 @@ def test_committed_config_matches_adr_budgets() -> None:
     budgets = config.sources["tcgdex"].budgets
     assert (budgets.scheduled.max_requests, budgets.scheduled.max_duration_seconds) == (2000, 2700)
     assert (budgets.manual.max_requests, budgets.manual.max_duration_seconds) == (50000, 50400)
-    assert all(source.schedule is None for source in config.sources.values())  # INC-02-07
+
+
+def test_tcgdex_resync_at_the_od10_cadence() -> None:
+    schedule = load_sources_config(ROOT / SOURCES_FILE).sources["tcgdex"].schedule
+    assert schedule is not None
+    assert (schedule.kind, schedule.at, schedule.jitter_seconds, schedule.enabled) == (
+        "daily",
+        "04:00",
+        900,
+        True,
+    )
+
+
+def test_market_schedule_disabled_by_default() -> None:
+    """AC-11: every schedule other than the TCGdex catalog resync ships disabled."""
+    config = load_sources_config(ROOT / SOURCES_FILE)
+    others = {k: v.schedule for k, v in config.sources.items() if k != "tcgdex"}
+    assert others, "the market schedule is present"
+    assert all(schedule is not None and not schedule.enabled for schedule in others.values())
+
+
+@pytest.mark.parametrize(
+    ("timing", "ok"),
+    [
+        ('kind = "daily"\nat = "04:00"\njitter_seconds = 900', True),
+        ('kind = "daily"\nat = "04:00"\njitter_seconds = 901', False),  # above 15 min
+        ('kind = "interval"\nevery_seconds = 1200\njitter_seconds = 300', True),
+        ('kind = "interval"\nevery_seconds = 1200\njitter_seconds = 301', False),  # above 1/4
+    ],
+)
+def test_jitter_is_bounded(tmp_path: Path, timing: str, ok: bool) -> None:
+    content = VALID + f"[sources.tcgdex.schedule]\n{timing}\nenabled = true\n"
+    if ok:
+        assert load_sources_config(_write(tmp_path, content)).sources["tcgdex"].schedule
+    else:
+        with pytest.raises(SourcesConfigError, match="schedule"):
+            load_sources_config(_write(tmp_path, content))
 
 
 def test_default_path_is_relative_to_working_directory(

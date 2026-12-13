@@ -81,6 +81,28 @@ def test_final_user_is_non_root() -> None:
     assert uid.isdigit() and int(uid) != 0
 
 
+def test_cmd_is_the_scheduler() -> None:
+    """P02 AC-11, closes TD-005: the container runs `cmt run`, not `sleep infinity`."""
+    assert re.search(r'^CMD \["cmt", "run"\]$', DOCKERFILE, re.MULTILINE)
+    assert "sleep" not in DOCKERFILE
+
+
+def test_stop_grace_period_above_shutdown_grace(service: dict[str, Any]) -> None:
+    """ADR-0006: compose waits longer than `cmt run` does for its runs."""
+    assert service["stop_grace_period"] == "45s"
+
+
+def test_ci_smoke_starts_the_scheduler() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    for needle in (
+        '"event": "scheduler.ready"',
+        "docker exec cmt-run cmt healthcheck",
+        '"event": "scheduler.stopped"',
+        "docker stop",
+    ):
+        assert needle in workflow, needle
+
+
 def test_healthcheck_uses_cmt() -> None:
     assert re.search(r'^HEALTHCHECK .*CMD \["cmt", "healthcheck"\]', DOCKERFILE, re.MULTILINE)
 

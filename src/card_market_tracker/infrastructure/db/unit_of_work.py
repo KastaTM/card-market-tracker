@@ -17,6 +17,7 @@ from card_market_tracker.infrastructure.db.repositories import (
     SqlExternalIdMappingRepository,
     SqlGameRepository,
     SqlProductRepository,
+    SqlUnitStateRepository,
 )
 from card_market_tracker.infrastructure.db.write_lock import write_lock
 
@@ -28,6 +29,7 @@ def sql_repositories(session: Session) -> CatalogRepositories:
         products=SqlProductRepository(session),
         mappings=SqlExternalIdMappingRepository(session),
         candidates=SqlCandidateProductRepository(session),
+        unit_state=SqlUnitStateRepository(session),
     )
 
 

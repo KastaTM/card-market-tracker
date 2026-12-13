@@ -43,6 +43,10 @@ class Counter:
     def value(self, **labels: str) -> float:
         return self._values.get(_key(labels), 0.0)
 
+    def samples(self) -> list[dict[str, object]]:
+        with self._lock:
+            return [{"labels": dict(k), "value": v} for k, v in sorted(self._values.items())]
+
 
 @dataclass(frozen=True)
 class HistogramSnapshot:
@@ -75,6 +79,15 @@ class Histogram:
         cumulative = tuple(accumulate(counts))
         return HistogramSnapshot(cumulative[-1], self._sums.get(key, 0.0), cumulative)
 
+    def samples(self) -> list[dict[str, object]]:
+        with self._lock:
+            keys = sorted(self._counts)
+        return [
+            {"labels": dict(key), "count": snap.count, "sum": round(snap.total, 3)}
+            for key in keys
+            for snap in [self.snapshot(**dict(key))]
+        ]
+
 
 _COUNTERS = {
     "collector_runs_total": "Collector runs started",
@@ -96,3 +109,8 @@ CATALOG: dict[str, Counter | Histogram] = {
         "adapter_duration_seconds", "Adapter run duration", buckets=ADAPTER_DURATION_BUCKETS
     ),
 }
+
+
+def snapshot() -> dict[str, list[dict[str, object]]]:
+    """Every §6.6 metric with its current samples: the `metrics_snapshot` log event (PSC-06)."""
+    return {name: metric.samples() for name, metric in CATALOG.items()}

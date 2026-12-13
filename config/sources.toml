@@ -1,7 +1,10 @@
 # Per-source budgets and schedules: the single source of truth for the CLI and the
 # scheduler (ADR-0005 budgets, ADR-0006 configuration). docs/sources/<id>.md only
-# documents these values. Schedules arrive with the scheduler (INC-02-07).
-# The path can be overridden with CMT_SOURCES_FILE.
+# documents these values. The path can be overridden with CMT_SOURCES_FILE.
+
+[scheduler]
+max_concurrent_runs = 2        # ADR-0006 default; at most 4
+shutdown_grace_seconds = 35    # above the 30 s request deadline; compose stop_grace_period 45s
 
 # TCGdex catalog: delta resync (scheduled) and full import (manual, `cmt catalog import`).
 [sources.tcgdex.budgets.scheduled]
@@ -11,3 +14,29 @@ max_duration_seconds = 2700    # 45 min
 [sources.tcgdex.budgets.manual]
 max_requests = 50000
 max_duration_seconds = 50400   # 14 h
+
+# OD-10 (Owner, 2026-12-13): delta resync daily at 04:00 UTC ± 15 min; the full import
+# is never automatic. First deployment: run a full manual import before `cmt run`
+# (docs/runbooks/scheduler.md), or the delta tries every set night after night.
+[sources.tcgdex.schedule]
+kind = "daily"
+at = "04:00"
+jitter_seconds = 900
+enabled = true
+
+# Market schedule (AC-11): ships disabled. OD-07 is open and this candidate is
+# RESTRICTED (docs/sources/tcgdex-market.md); it has no adapter, so `cmt run` refuses
+# to start with it enabled. Cadence proposed by SPIKE-02-01, not decided.
+[sources.tcgdex-market.budgets.scheduled]
+max_requests = 1200
+max_duration_seconds = 1800
+
+[sources.tcgdex-market.budgets.manual]
+max_requests = 1200
+max_duration_seconds = 1800
+
+[sources.tcgdex-market.schedule]
+kind = "daily"
+at = "13:15"
+jitter_seconds = 900
+enabled = false

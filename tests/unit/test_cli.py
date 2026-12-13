@@ -86,7 +86,7 @@ def test_healthcheck_unwritable_data_dir_in_process(
     def refuse(*args: object, **kwargs: object) -> object:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(cli.tempfile, "NamedTemporaryFile", refuse)
+    monkeypatch.setattr(cli.run.tempfile, "NamedTemporaryFile", refuse)
     monkeypatch.setenv("CMT_DATA_DIR", str(tmp_path))
     assert cli.main(["healthcheck"]) == 1
     check = json.loads(capsys.readouterr().out)["checks"]["data_dir"]
