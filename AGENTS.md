@@ -29,7 +29,7 @@ From then on, everything follows the normal flow below.
 |---|---|---|---|
 | **Owner** | The human | Approves scope, roadmap and every Lane A change; merges to `main` | — |
 | **Orchestrator** | Claude project "CMT — Orchestrator" | Contracts, executor prompts, reviews, decisions, STATUS (phase level) | Writes production code or tests; reviews work it directed in the same session |
-| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged |
+| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged or whose Owner decisions are missing |
 
 ## Lanes (context §13.3)
 - **A — Decision:** ADRs, schema and migrations, identity and matching, breaking data contracts, security, CI, new dependencies, agent tooling. Needs Orchestrator review **and** Owner approval before merge.
@@ -47,7 +47,7 @@ When in doubt, use the higher lane.
   Read: AGENTS.md, docs/STATUS.md, docs/phases/PNN-<name>/increments.md (#INC-NN-XX), contract.md
   Model: <from the contract's model profile>
   Notes: <only what the brief does not already say>
-  Finish with the Increment Report (context Appendix F) and stop. Do not merge.
+  Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Do not merge.
   ```
 - **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json` (the `gates-report` check-run), and AC evidence. Anything not verified counts as not met.
 - **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.

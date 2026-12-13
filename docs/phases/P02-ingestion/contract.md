@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01; PSC-07 and PSC-08 amendments approved the same day) |
+| Status | APPROVED by Owner 2026-12-12 (incl. the PSC-04 `AGENTS.md` diff, PSC-06 and PSC-01; PSC-07 amendment approved the same day; PSC-08 approved on merge of PR #44) |
 | Drafted | 2026-12-12 by Orchestrator |
 | Source | `docs/context.md` §12 (P2 row), §6.2, §6.6, §6.7, §8, §10, §13, §15 (Q1, Q5); P01 decision and retro |
 | Baseline (git blobs on `main` `5be11af`) | `AGENTS.md` sha256 `f6bd736825e2563a8e3a8f96bd89d69a53832eae77fe0a946c86ed932b2af3a1` · `docs/context.md` sha256 `e4ae68ed9792e847c5b0f247355e84dd3a03a74a7e8ea993416f941425acf184` (`git show HEAD:<path> \| sha256sum`) |
@@ -110,19 +110,72 @@ Approved in principle by the Owner 2026-12-12; this exact diff is approved with 
   -- **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
   +- **Lane A review is recorded on the PR:** post a comment `Orchestrator review: <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` for the PR's current head; only on `ACCEPTED`, then add the label `orchestrator:reviewed`. The required `lane-policy` check passes only when the latest such comment names the current head with `ACCEPTED`, so a new push or a later verdict invalidates the review.
   ```
-- **PSC-08 — requested by the Owner 2026-12-12; approved by merging PR #44 (Lane A).** One Executor session works through the ready P02 increments one at a time, one PR each, instead of one increment per session. Gates are unchanged: the Executor never merges, never starts an increment whose dependencies are not merged or whose Owner decisions are missing, and every Lane A PR still needs the Orchestrator review and Owner approval. Applied directly in PR #44, because the hooks block the Executor from editing `docs/context.md`:
+- **PSC-08 — requested by the Owner 2026-12-12; approved by merging PR #44 (Lane A).** One Executor session works through the ready P02 increments one at a time, one PR each, instead of one increment per session. Gates are unchanged: the Executor never merges, never starts an increment whose dependencies are not merged or whose Owner decisions are missing, and every Lane A PR still needs the Orchestrator review and Owner approval. Applied directly in PR #44, because the hooks block the Executor from editing `docs/context.md`. After RW-01 of the PR #44 review it also covers the executor prompt template and the Executor "Never does" cell. The block below is `git diff main -- AGENTS.md docs/context.md` on this branch, indented two spaces:
   ```diff
-  AGENTS.md — Roles
+  diff --git a/AGENTS.md b/AGENTS.md
+  index b51bec5..87b9b79 100644
+  --- a/AGENTS.md
+  +++ b/AGENTS.md
+  @@ -29,7 +29,7 @@ From then on, everything follows the normal flow below.
+   |---|---|---|---|
+   | **Owner** | The human | Approves scope, roadmap and every Lane A change; merges to `main` | — |
+   | **Orchestrator** | Claude project "CMT — Orchestrator" | Contracts, executor prompts, reviews, decisions, STATUS (phase level) | Writes production code or tests; reviews work it directed in the same session |
   -| **Executor** | A Claude Code session in the local folder | Implements **one increment per session**, exactly as briefed | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED` |
-  +| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged |
-  AGENTS.md — Executor workflow
+  +| **Executor** | A Claude Code session in the local folder | Implements the phase's increments **one at a time, one PR each**, exactly as briefed; may continue with the next ready increment in the same session | Expands scope; merges; pushes to `main` (except the bootstrap seed commit); declares `PHASE CLOSED`; starts an increment whose dependencies are not merged or whose Owner decisions are missing |
+   
+   ## Lanes (context §13.3)
+   - **A — Decision:** ADRs, schema and migrations, identity and matching, breaking data contracts, security, CI, new dependencies, agent tooling. Needs Orchestrator review **and** Owner approval before merge.
+  @@ -47,7 +47,7 @@ When in doubt, use the higher lane.
+     Read: AGENTS.md, docs/STATUS.md, docs/phases/PNN-<name>/increments.md (#INC-NN-XX), contract.md
+     Model: <from the contract's model profile>
+     Notes: <only what the brief does not already say>
+  -  Finish with the Increment Report (context Appendix F) and stop. Do not merge.
+  +  Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Do not merge.
+     ```
+   - **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json` (the `gates-report` check-run), and AC evidence. Anything not verified counts as not met.
+   - **Lane A review is recorded on the PR:** after its last commit, post a comment starting `Orchestrator review:` with the verdict, then add the label `orchestrator:reviewed`. The required `lane-policy` check blocks the merge otherwise; a new push invalidates the review.
+  @@ -73,7 +73,7 @@ When in doubt, use the higher lane.
+   5. Open the PR: Conventional Commits title, exactly one label `lane:A|B|C` (`lane-policy` checks it), and the **Increment Report** (context Appendix F) as the body.
+   6. Update your increment's row in `docs/STATUS.md` in the same PR.
+      Rework that lands after `report.md` also appends an `Addendum — RW-xx` section to it.
   -7. Send the Increment Report to the Owner and **stop**. Don't merge.
   +7. Send the Increment Report to the Owner. Don't merge. Then continue with the next **ready** increment (every dependency merged on `main`, its Owner decisions recorded), starting from a fresh `main` and re-reading `docs/STATUS.md` and its brief. If none is ready, **stop** and say exactly what blocks it.
-  docs/context.md §13.1 (Executor row) and §13.4 (flow); version 2.4 → 2.5
-  -| **Executor** | A Claude Code session, one per increment (or one per phase if the phase is small) | …
-  +| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | …
+   
+   ## Commands
+   | Task | Command | Available from |
+  diff --git a/docs/context.md b/docs/context.md
+  index 6c7da2f..4c4849d 100644
+  --- a/docs/context.md
+  +++ b/docs/context.md
+  @@ -2,8 +2,8 @@
+   
+   | | |
+   |---|---|
+  -| Version | 2.4 (operating model v2, skills, increment report; AGENTS.md as the shared agent map; minimal starting point) |
+  -| Date | 2026-11-28 |
+  +| Version | 2.5 (2.4 + the Executor chains ready increments in one session, PSC-08) |
+  +| Date | 2026-12-12 |
+   | Status | Baseline. The Orchestrator proposes changes; the Owner approves them. |
+   | Language | English for repo, code and docs. Conversations may be in Spanish. |
+   
+  @@ -314,7 +314,7 @@ Design goals: **state lives in the repo, not in chats**; **small units of work**
+   |---|---|---|---|
+   | **Owner** | You | Vision; approval of scope and roadmap changes; Lane A approvals; merges to `main` (Lane B/C merges can be delegated) | — |
+   | **Orchestrator** | Claude, in the project's main chat, with read access to GitHub | This file, `ROADMAP.md`, `STATUS.md`, phase contracts, acceptance decisions; **checks the evidence itself** (diff, CI run) | Writes production code in a phase it reviews |
+  -| **Executor** | A Claude Code session, one per increment (or one per phase if the phase is small) | Implementation, tests, gates, PRs, increment status rows | Edits this file, accepted ADRs or decisions; expands scope; declares `PHASE CLOSED` |
+  +| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | Implementation, tests, gates, PRs, increment status rows | Edits this file, accepted ADRs or decisions; expands scope; declares `PHASE CLOSED` |
+   | **Specialists** | Claude Code subagents in `.claude/agents/` | Narrow tasks delegated by the Executor | Review their own work |
+   
+   **Specialist roster for the MVP (6 instead of 13).** Fewer roles means less overhead. Recurring know-how such as integrations and discovery becomes *skills*, not roles.
+  @@ -358,7 +358,7 @@ Orchestrator: Phase Contract + increment plan ──► Owner OK ──► STATU
+                 → scripts/gates → reviewer subagent → PR with lane label
+       CI:       same gates script (+ optional Claude review on the PR)
+       Lane A:   Orchestrator review + Owner approval    Lane B/C: merge when green + reviewed
   -    STATUS.md row updated · Executor posts an Increment Report (App. F) and STOPS
   +    STATUS.md row updated · Executor posts an Increment Report (App. F), then starts the next ready increment or STOPS
+     Executor:     Phase Completion Report, generated from evidence (App. B)
+     Orchestrator: checks it on GitHub → ACCEPTED | REWORK_REQUIRED (RW-xx) | BLOCKED
+     ACCEPTED →    decision.md committed · tag phase-NN · retro · next contract
   ```
 - **Carried from P01, still undecided:** PSC-02 (`cmt-data-contract` skill), PSC-03 (`cmt-source-assessment` skill; could be derived from SPIKE-02-01), PSC-05 (permission deny rules, TD-007). Also PSC-S1, PSC-S2, PSC-S4, GitHub 2FA.
 
