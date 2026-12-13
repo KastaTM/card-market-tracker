@@ -4,10 +4,12 @@ name: lane-policy
 # orchestrator:reviewed and the latest trusted "Orchestrator review: <head SHA> ACCEPTED" comment.
 # pull_request_target runs this file and scripts/lane_policy.py from the BASE branch: the job never
 # checks out, installs or runs PR code, so a PR cannot change the check that judges it.
-# Labels rerun it; a new push (synchronize) or a later verdict invalidates an earlier review.
+# Labels rerun it; a new push (synchronize) or a later verdict invalidates an earlier review on the
+# next run. `edited` covers a base-branch change: otherwise a PR opened against a branch with a
+# permissive script keeps that green run after being retargeted to main (sec review, INC-02-09).
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
 
 permissions:
   contents: read

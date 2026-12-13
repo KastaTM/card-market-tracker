@@ -75,7 +75,6 @@ jobs:
       - name: Install (locked)
         run: uv sync --locked
       - name: Gates
-        id: gates
         run: uv run --locked python scripts/gates.py
       - name: Upload gate reports
         if: always()
@@ -101,9 +100,17 @@ jobs:
       checks: write
     steps:
       - name: Download gate reports
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name gates --dir .
+        # No artifact (the install failed before the gates ran): still post a failing report.
+        run: |
+          set -euo pipefail
+          if ! gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name gates --dir .; then
+            echo "gates did not produce a report (job result: $GATES_RESULT)" > gates.md
+            jq -n --arg result "$GATES_RESULT" \
+              '{result: "FAIL", error: "no gates report", gates_job: $result}' > gates.json
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
+          GATES_RESULT: ${{ needs.gates.result }}
       - name: Publish gates-report check-run
         run: |
           set -euo pipefail

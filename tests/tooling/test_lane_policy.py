@@ -298,7 +298,7 @@ def test_lane_policy_workflow_never_checks_out_pr_code() -> None:
     text = _workflow("lane-policy.yml")
     assert re.search(
         r"on:\n  pull_request_target:\n"
-        r"    types: \[opened, synchronize, reopened, labeled, unlabeled\]",
+        r"    types: \[opened, synchronize, reopened, labeled, unlabeled, edited\]",
         text,
     )
     assert re.search(r"\n  pull_request:", text) is None  # the PR's own copy never runs
@@ -322,8 +322,11 @@ def test_gates_report_job_isolated() -> None:
     for pr_code in (r"actions/checkout", r"\buv\b", r"setup-uv", r"\bpip\b", r"scripts/"):
         assert re.search(pr_code, report) is None, pr_code
     assert '"gates-report"' in report and "--rawfile text gates.json" in report
+    assert re.search(
+        r"permissions:\n      actions: read[^\n]*\n      checks: write\n    steps:", report
+    )  # nothing else
+    assert "no gates report" in report  # a missing artifact still posts a failing report
     gates = _job(text, "gates")
-    assert "checks: write" not in gates and "gates-report" not in gates.split("upload")[0]
     assert re.search(r"permissions:\n      contents: read\n", gates)
     uses = re.findall(r"uses: (\S+)", text)
     assert all(re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", u) for u in uses), uses
