@@ -352,3 +352,77 @@ def test_contract_violation_fails_only_its_card(
     assert adapter.counts.priced_cards == 1  # the good card was still processed
     assert adapter.observations and "price-as-string" not in str(failed)
     assert Tally(o.source for o in adapter.observations) == {SOURCE: len(adapter.observations)}
+
+
+def test_an_extra_printing_flag_makes_the_card_ambiguous(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    """`arq` review: Cardmarket may price a first edition with the unlimited card, so a
+    card with another printing flagged is never linked (a wrong link merges histories)."""
+    variants = {"normal": True, "reverse": True, "firstEdition": True}
+    price_card(fake, variants=variants)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    assert cli.main(FETCH) == cli.EXIT_OK
+    reasons = {(r[0], r[1]) for r in candidates(data_dir)}
+    assert reasons == {("card:me06-001:base", "AMBIGUOUS"), ("card:me06-001:foil", "AMBIGUOUS")}
+    assert all(o.product_id is None for o in adapters[-1].observations)
+
+
+def test_a_rejected_candidate_stays_rejected_and_gets_no_observation(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    price_card(fake)
+    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: two SET_NOT_FOUND candidates
+    sql(data_dir, "UPDATE candidate_product SET status = 'REJECTED' WHERE source = 'tcgdex-market'")
+    assert cli.main(IMPORT) == cli.EXIT_OK  # now the products exist
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert {r[2] for r in candidates(data_dir)} == {"REJECTED"}
+    assert len(candidates(data_dir)) == 2  # refreshed, never duplicated
+    adapter = adapters[-1]
+    assert (adapter.counts.rejected, adapter.counts.linked) == (2, 0)
+    assert adapter.observations == []
+
+
+def test_market_fetch_creates_no_catalog_entries(data_dir: Path, fake: FakeTcgdex) -> None:
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    tables = ("card_set", "product", "external_id_mapping")
+    before = [sql(data_dir, f"SELECT count(*) FROM {t}")[0][0] for t in tables]
+    price_card(fake)
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert [sql(data_dir, f"SELECT count(*) FROM {t}")[0][0] for t in tables] == before
+
+
+@pytest.mark.parametrize("code", ["..", "me 06", "me/06"])
+def test_an_unsafe_set_code_exits_2_before_any_request(
+    data_dir: Path, fake: FakeTcgdex, code: str
+) -> None:
+    assert cli.main(["market", "fetch", "--source", SOURCE, "--set", code]) == cli.EXIT_CONFIG
+    assert fake.requests == []
+
+
+def test_market_client_shares_the_tcgdex_limits() -> None:
+    """`sec` review: the market source keeps 1 request/s and the process-wide host limiter."""
+    from card_market_tracker.infrastructure.http import HOST_LIMITER
+
+    with cli.source_client(SOURCE) as client:
+        policy = client._policy
+        assert (policy.source, policy.min_interval_seconds) == (SOURCE, 1.0)
+        assert policy.base_url == "https://api.tcgdex.net/v2"
+        assert "personal price tracking" in policy.user_agent
+        assert client._limiter is HOST_LIMITER
+
+
+@pytest.mark.parametrize("reason", ["KEY_CONFLICT", "PREVIOUSLY_REJECTED"])
+def test_queue_candidate_refuses_matching_only_reasons(reason: str) -> None:
+    from card_market_tracker.catalog.enums import CandidateReason
+    from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
+    from card_market_tracker.normalization.catalog_service import CatalogService
+
+    with pytest.raises(ValueError, match="not a reason"):
+        CatalogService(CATALOG_AUTHORITIES).queue_candidate(
+            None,  # type: ignore[arg-type]  # refused before any repository is touched
+            source=SOURCE,
+            external_id="card:x:base",
+            reason=CandidateReason(reason),
+            ingestion_record={},
+        )

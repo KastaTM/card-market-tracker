@@ -24,12 +24,13 @@ goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from card_market_tracker.catalog.enums import CandidateReason, EntityType
+from card_market_tracker.catalog.enums import CandidateReason, CandidateStatus, EntityType
 from card_market_tracker.catalog.repositories import CatalogRepositories, UnitOfWork
 from card_market_tracker.infrastructure.http import SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
@@ -61,6 +62,7 @@ from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
 from card_market_tracker.normalization.catalog_service import CatalogService
 from card_market_tracker.observations.market import MarketObservation
 
+log = logging.getLogger(__name__)
 MARKET_SOURCE = "tcgdex-market"
 LANGUAGES: tuple[TcgdexLanguage, ...] = ("en", "es")  # the catalog's languages (OD-01)
 NOT_FOUND = 404
@@ -75,6 +77,7 @@ class MarketCounts:
     prices: int = 0  # validated price records
     linked: int = 0  # printings linked to at least one canonical product
     candidates: int = 0  # printings sent to (or refreshed in) the review queue
+    rejected: int = 0  # printings whose candidate a person rejected: no observation
     observations: int = 0
 
 
@@ -82,9 +85,18 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+KNOWN_FLAGS = frozenset({"normal", "holo", "reverse"})
+
+
 def resolve_flag(card: Card, printing: Printing) -> str | CandidateReason:
-    """The TCGdex variant flag of a priced printing, or why it cannot be resolved."""
+    """The TCGdex variant flag of a priced printing, or why it cannot be resolved.
+
+    A card with any other printing flagged (`firstEdition`, `wPromo`, an unknown flag) is
+    `AMBIGUOUS`: Cardmarket may price those printings together, and a wrong link would
+    merge price histories (`arq`, PR review)."""
     flags = {flag for flag, present in (card.variants or {}).items() if present}
+    if flags - KNOWN_FLAGS:
+        return CandidateReason.AMBIGUOUS
     if printing == "foil":
         return "reverse" if "reverse" in flags else CandidateReason.INCOMPLETE_KEY
     base = flags & {"normal", "holo"}
@@ -159,6 +171,9 @@ class TcgdexMarketAdapter:
     def _card(self, set_id: str, language: TcgdexLanguage, card_id: str) -> None:
         body = self._get(f"/{language}/cards/{id_path_segment(card_id)}")
         if body is None:
+            log.warning(
+                "market.card.not_found", extra={"source": MARKET_SOURCE, "card_id": card_id}
+            )
             self.counts.skipped_cards += 1
             return
         try:
@@ -174,21 +189,29 @@ class TcgdexMarketAdapter:
                 set_id=set_id,
             )
         fetched_at = self._clock()
-        self.counts.cards += 1
         if not prices:
+            self.counts.cards += 1
             self.counts.unpriced_cards += 1
             return
-        self.counts.priced_cards += 1
-        self.counts.prices += len(prices)
         printings = sorted({price.printing for price in prices})
         observations: list[MarketObservation] = []
+        outcomes: list[str] = []
         with self._uow.transaction() as repos:
             for printing in printings:
                 group = [price for price in prices if price.printing == printing]
-                observations.extend(self._apply(repos, card, set_id, printing, group, fetched_at))
-        # After commit, so a rolled-back card adds nothing.
+                made, outcome = self._apply(repos, card, set_id, printing, group, fetched_at)
+                observations.extend(made)
+                outcomes.append(outcome)
+        # Counted after commit, so a rolled-back card adds nothing.
+        counts = self.counts
+        counts.cards += 1
+        counts.priced_cards += 1
+        counts.prices += len(prices)
+        counts.linked += outcomes.count("linked")
+        counts.candidates += outcomes.count("candidate")
+        counts.rejected += outcomes.count("rejected")
+        counts.observations += len(observations)
         self.observations.extend(observations)
-        self.counts.observations += len(observations)
         catalog_counter("products_processed_total").inc(len(printings), source=MARKET_SOURCE)
 
     def _apply(
@@ -199,20 +222,32 @@ class TcgdexMarketAdapter:
         printing: Printing,
         prices: list[MarketPrice],
         fetched_at: datetime,
-    ) -> list[MarketObservation]:
+    ) -> tuple[list[MarketObservation], str]:
         external_id = f"card:{card.id}:{printing}"
+        latest = repos.candidates.find_latest(MARKET_SOURCE, external_id)
+        if latest is not None and latest.status is CandidateStatus.REJECTED:
+            # A person's decision stands (ADR-0004 step 4): no link, no observation.
+            self._service.queue_candidate(
+                repos,
+                source=MARKET_SOURCE,
+                external_id=external_id,
+                reason=latest.reason,
+                ingestion_record=latest.record,
+            )
+            return [], "rejected"
         flag = resolve_flag(card, printing)
         products = [] if isinstance(flag, CandidateReason) else self._products(repos, card, flag)
         if products:
-            self.counts.linked += 1
+            # One candidate links one product (ADR-0003): the first language's.
             self._service.link_open_candidate(
                 repos, source=MARKET_SOURCE, external_id=external_id, product_id=products[0]
             )
-            return [
+            observed = [
                 _observation(price, fetched_at, product_id=product_id)
                 for product_id in products
                 for price in prices
             ]
+            return observed, "linked"
         reason = flag if isinstance(flag, CandidateReason) else self._why_unmatched(repos, set_id)
         record: dict[str, Any] = {
             "card_id": card.id,
@@ -229,10 +264,9 @@ class TcgdexMarketAdapter:
             reason=reason,
             ingestion_record=record,
         )
-        self.counts.candidates += 1
         return [
             _observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices
-        ]
+        ], "candidate"
 
     @staticmethod
     def _products(repos: CatalogRepositories, card: Card, flag: str) -> list[int]:

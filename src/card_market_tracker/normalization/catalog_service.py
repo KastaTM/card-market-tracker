@@ -84,6 +84,18 @@ class SealedAttributes:
     lifecycle: ProductLifecycle = ProductLifecycle.UNKNOWN
 
 
+# ADR-0004 steps 1, 2 and 6; KEY_CONFLICT and PREVIOUSLY_REJECTED come only from matching.
+QUEUE_REASONS = frozenset(
+    {
+        CandidateReason.INCOMPLETE_KEY,
+        CandidateReason.AMBIGUOUS,
+        CandidateReason.UNSUPPORTED_VALUE,
+        CandidateReason.SET_NOT_FOUND,
+        CandidateReason.NO_MATCH,
+    }
+)
+
+
 class Applied(StrEnum):
     """What applying an outcome did, for the import's per-run counts."""
 
@@ -319,7 +331,10 @@ class CatalogService:
     ) -> ApplyResult:
         """Put a record that has no match input (a market record, P02 INC-02-06) in the
         review queue with the same rules as `apply_product`: a `REJECTED` decision
-        stands, an `OPEN` candidate is refreshed, otherwise one is inserted."""
+        stands, an `OPEN` candidate is refreshed, otherwise one is inserted. Only the
+        reasons a record without a match input can have are accepted."""
+        if reason not in QUEUE_REASONS:
+            raise ValueError(f"{reason} is not a reason to queue a record directly")
         outcome = ToCandidate(reason)
         return self._queue(repos, source, external_id, outcome, ingestion_record, self._clock())
 

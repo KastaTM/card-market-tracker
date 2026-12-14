@@ -43,11 +43,18 @@ Each non-null, non-zero value becomes one `MarketPrice`:
 - **Pagination**: none; one request per card.
 - **Stock semantics**: none in this block (reference prices, not listings).
 
-## Mapping and open points
-- **Language (decided, Owner 2026-12-14, option A):** Cardmarket prices a single across languages, so INC-02-06 observes the price for every language's canonical product the catalog holds, marked `language_agnostic` ([`sources/tcgdex-market.md`](../sources/tcgdex-market.md)).
-- **Printing (INC-02-06):** `base` resolves to the card's `normal` or `holo` flag, `foil` to `reverse`; none or both → candidate `INCOMPLETE_KEY` / `AMBIGUOUS`.
-- **Fetch time (INC-02-06):** each `MarketObservation` also carries `fetched_at` (UTC).
-- **Snapshot key (P3):** several fields share `MARKETPLACE_AVG_SOLD`, so a stored observation's key includes `window_days` and the product (printing).
+## Mapping (INC-02-06, Owner decisions 2026-12-14)
+- **Identity:** a priced printing resolves through the TCGdex catalog's mapping `card:<id>:<language>:<flag>` (source `tcgdex`), read only; `tcgdex-market` creates no mapping, set or product.
+- **Language (option A):** the price is observed for every language's canonical product the catalog holds (`en`, `es`), marked `language_agnostic`. The card is read once, in the first catalog language that lists the set, and its `variants` flags are assumed the same in every language.
+- **Printing:** `base` → the card's `normal` or `holo` flag, `foil` → `reverse`. No flag → `INCOMPLETE_KEY`; both `normal` and `holo`, or any other printing flagged (`firstEdition`, `wPromo`, an unknown flag) → `AMBIGUOUS` (Cardmarket may price those printings together; a wrong link would merge histories).
+- **Candidate external ID** (part of this contract; changing it is breaking): `card:<TCGdex card id>:<printing>` under source `tcgdex-market`, e.g. `card:sv06.5-010:base`. Reasons: `INCOMPLETE_KEY`, `AMBIGUOUS`, `SET_NOT_FOUND` (the catalog has not imported the set), `NO_MATCH`. A later run that links the printing marks the `OPEN` candidate `LINKED` to the first language's product (ADR-0003: one linked product per candidate); a `REJECTED` candidate stays rejected and yields no observation.
+- **Fetch time:** each `MarketObservation` also carries `fetched_at` (UTC).
+
+## Open points for P3
+- **Snapshot key:** several fields share `MARKETPLACE_AVG_SOLD`, so a stored observation's key includes `window_days`, the product (printing) and the day.
+- **Language-agnostic prices:** persist `language_agnostic` so data quality and signals never read a fanned-out price as an ES-specific value or count it twice.
+- **Candidate history:** what happens to observations kept against a candidate once it becomes `LINKED`.
+- **Money:** `MarketObservation` holds `amount` and `currency` separately; storage in minor units should go through `Money`.
 
 ## Compatibility
 Breaking (a new version, Lane A): a new required field, a type change, a currency other than EUR, a change of meaning of a price field, or reading the `tcgplayer` block. New optional keys are ignored and are not breaking. Consumers read `MarketPrice` only, never the raw block.

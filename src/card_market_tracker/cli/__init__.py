@@ -20,7 +20,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from alembic.util.exc import CommandError as AlembicError
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from card_market_tracker.cli import run
@@ -62,6 +62,7 @@ from card_market_tracker.infrastructure.sources.health import (
 )
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome
 from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
+from card_market_tracker.infrastructure.sources.tcgdex.contract import TcgdexId
 from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
 from card_market_tracker.infrastructure.sources.tcgdex.market import (
     MARKET_SOURCE,
@@ -229,7 +230,8 @@ CURATED_SEALED_DIR = Path("catalog", "sealed")  # under the data dir
 
 def source_client(source: str) -> SourceClient:
     """The HTTP client for `source` (tests replace this to use a mock transport)."""
-    user_agent = f"card-market-tracker/{version('card-market-tracker')} (personal catalog sync)"
+    purpose = "personal price tracking" if source in MARKET_SOURCES else "personal catalog sync"
+    user_agent = f"card-market-tracker/{version('card-market-tracker')} ({purpose})"
     return SourceClient(tcgdex_policy(user_agent, source), limiter=HOST_LIMITER)
 
 
@@ -311,6 +313,7 @@ def _health_json(health: SourceHealth) -> dict[str, object]:
 
 
 MARKET_SOURCES = (MARKET_SOURCE,)
+_TCGDEX_ID: TypeAdapter[str] = TypeAdapter(TcgdexId)
 
 
 def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
@@ -319,7 +322,15 @@ def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
     budget = _manual_budget(source)
     if budget is None:
         return EXIT_CONFIG
-    set_ids = (set_id,) if set_id else tuple(load_sources_config().sources[source].watchlist)
+    listed = [set_id] if set_id else load_sources_config().sources[source].watchlist
+    try:  # each code goes into a URL path: the TCGdex ID rules apply; duplicates fetch once
+        set_ids = tuple(dict.fromkeys(_TCGDEX_ID.validate_python(code) for code in listed))
+    except ValidationError:
+        log.error(
+            "config.invalid",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "error": "invalid set code"},
+        )
+        return EXIT_CONFIG
     if not set_ids:
         log.error(
             "config.invalid",
