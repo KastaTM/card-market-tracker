@@ -24,9 +24,10 @@ at = "04:00"
 jitter_seconds = 900
 enabled = true
 
-# Market schedule (AC-11): ships disabled. OD-07 is open and this candidate is
-# RESTRICTED (docs/sources/tcgdex-market.md); it has no adapter, so `cmt run` refuses
-# to start with it enabled. Cadence proposed by SPIKE-02-01, not decided.
+# Market schedule (AC-11): ships disabled. TCGdex pricing (OD-07, Owner 2026-12-14) is
+# fetched manually with `cmt market fetch` (docs/sources/tcgdex-market.md); the cadence,
+# the watchlist and TD-019 are Owner decisions before this schedule is enabled. `cmt run`
+# refuses to start with it enabled: the scheduler has no job for this source yet.
 [sources.tcgdex-market.budgets.scheduled]
 max_requests = 1200
 max_duration_seconds = 1800
