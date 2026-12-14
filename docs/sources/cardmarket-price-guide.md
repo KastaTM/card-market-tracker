@@ -25,6 +25,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Coverage | Singles **and sealed** (non-singles categories seen in a 150 KB sample: Booster, Display, Elite Trainer Boxes, Box Set, Tins, Theme Decks, Trainer Kits, Coins). |
 
 ## Notes
+- **Ruling (Orchestrator review of PR #43, 2026-12-15):** no further automated requests to these files, `HEAD` and range reads included, until the Owner clears the Cardmarket terms (OD-07 part 2).
 - **Why RESTRICTED:** the only candidate with EUR prices for sealed, the primary source, and cheap to poll (3 requests/day); but the T&Cs could not be read, so the right to fetch automatically and to store a history is unknown. The Owner must read the T&Cs in person (or ask Cardmarket); CMT never logs in.
 - **Spike requests (disclosed):** 4 `HEAD` and 3 byte-range reads (≤ 150 KB) on 2026-12-12, no login or key. Whether direct file access is compatible with the 403 on the Data pages is an open point for the Orchestrator (findings).
 - **Updates [`cardmarket-catalog.md`](cardmarket-catalog.md):** the files themselves need no login and are JSON (not gzipped CSV).

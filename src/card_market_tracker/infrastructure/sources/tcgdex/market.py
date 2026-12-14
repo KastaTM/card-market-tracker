@@ -9,7 +9,7 @@ Mapping (Owner decisions, 2026-12-14):
 - **Identity:** the price comes inside the TCGdex card, so it reuses the TCGdex
   catalog's own mapping `card:<id>:<language>:<flag>` (source `tcgdex`), read only. No
   mapping is created for `tcgdex-market`: a market source never creates catalog
-  entries, and a copy would add nothing (an ADR-0004 clarification for market sources).
+  entries, and a copy would add nothing (ADR-0007, market facets).
 - **Language (option A):** one price is observed for every language's canonical
   product the catalog holds, marked `language_agnostic`.
 - **Printing:** `base` is the card's own printing, the one of `normal`/`holo` flagged
