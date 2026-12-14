@@ -6,9 +6,12 @@ price records tagged with a §5.5 price type; prices are `Decimal`, never `float
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,7 +20,7 @@ from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
     MarketPrice,
     parse_card_prices,
 )
-from card_market_tracker.market.prices import PriceType, VatBasis
+from card_market_tracker.observations.prices import PriceType, VatBasis
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "market" / "tcgdex-market"
 
@@ -40,12 +43,12 @@ def test_price_is_decimal_with_currency() -> None:
         assert price.observed_at == datetime(2026, 12, 14, 12, 29, 57, 818000, tzinfo=UTC)
         assert (price.card_id, price.id_product) == ("sv03.5-001", 733596)
     keys = by_key(prices)
-    assert keys[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.16")
-    assert keys[("normal", PriceType.MARKETPLACE_LOWEST, None)] == Decimal("0.02")
-    assert keys[("normal", PriceType.MARKETPLACE_AVG_SOLD, None)] == Decimal("0.17")
-    assert keys[("normal", PriceType.MARKETPLACE_AVG_SOLD, 30)] == Decimal("0.15")
-    assert keys[("holo", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.43")
-    assert len(prices) == 12  # 6 normal + 6 holo
+    assert keys[("base", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.16")
+    assert keys[("base", PriceType.MARKETPLACE_LOWEST, None)] == Decimal("0.02")
+    assert keys[("base", PriceType.MARKETPLACE_AVG_SOLD, None)] == Decimal("0.17")
+    assert keys[("base", PriceType.MARKETPLACE_AVG_SOLD, 30)] == Decimal("0.15")
+    assert keys[("foil", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.43")
+    assert len(prices) == 12  # 6 base + 6 foil
 
 
 def test_every_price_carries_a_section_5_5_type() -> None:
@@ -60,8 +63,8 @@ def test_every_price_carries_a_section_5_5_type() -> None:
 def test_null_and_zero_mean_no_price() -> None:
     """`avg-holo: null` and `trend-holo: 0` on a card with no holo printing: no record."""
     prices = parse_card_prices(load("card-sv03.5-199-en.json"))
-    assert {p.printing for p in prices} == {"normal"}
-    assert by_key(prices)[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("314.49")
+    assert {p.printing for p in prices} == {"base"}
+    assert by_key(prices)[("base", PriceType.MARKETPLACE_TREND, None)] == Decimal("314.49")
 
 
 def test_cardmarket_prices_are_the_same_product_in_every_language() -> None:
@@ -70,6 +73,55 @@ def test_cardmarket_prices_are_the_same_product_in_every_language() -> None:
     es = parse_card_prices(load("card-sv03.5-001-es.json"))
     assert {p.id_product for p in en} == {p.id_product for p in es} == {733596}
     assert by_key(en) == by_key(es)
+
+
+def test_all_null_prices_give_no_records() -> None:
+    assert parse_card_prices(load("all-null-prices.json")) == ()
+
+
+def test_observed_at_is_converted_to_utc() -> None:
+    payload = mutate(lambda block: block.update(updated="2026-12-14T14:29:57+02:00"))
+    (first, *_) = parse_card_prices(payload)
+    assert first.observed_at.utcoffset() == timedelta(0)
+    assert first.observed_at == datetime(2026, 12, 14, 12, 29, 57, tzinfo=UTC)
+
+
+def mutate(change: Callable[[dict[str, Any]], object], root: bool = False) -> bytes:
+    card = json.loads(load("card-sv03.5-001-en.json"))
+    change(card if root else card["pricing"]["cardmarket"])
+    return json.dumps(card).encode()
+
+
+@pytest.mark.parametrize(
+    ("change", "root", "problem"),
+    [
+        (lambda b: b.update(unit=None), False, "pricing.cardmarket.unit"),
+        (lambda b: b.update(idProduct=None), False, "pricing.cardmarket.idProduct"),
+        (lambda b: b.update(low=True), False, "pricing.cardmarket.low"),
+        (lambda b: b.update(low=0.123), False, "pricing.cardmarket.low"),  # not cents
+        (lambda b: b.pop("avg"), False, "pricing.cardmarket.avg: missing"),
+        (lambda b: b.update(updated="2026-12-14T12:29:57"), False, "pricing.cardmarket.updated"),
+        (lambda c: c.update(pricing=None), True, "<root>: value_error"),
+        (lambda c: c["pricing"].update(cardmarket=None), True, "pricing: value_error"),
+    ],
+)
+def test_more_contract_violations(
+    change: Callable[[dict[str, Any]], object], root: bool, problem: str
+) -> None:
+    with pytest.raises(InvalidPayload) as error:
+        parse_card_prices(mutate(change, root))
+    assert problem in str(error.value)
+
+
+def test_non_finite_price_is_rejected() -> None:
+    payload = load("card-sv03.5-001-en.json").replace(b'"trend": 0.16', b'"trend": 1e400')
+    with pytest.raises(InvalidPayload, match=r"pricing\.cardmarket\.trend"):
+        parse_card_prices(payload)
+
+
+def test_empty_body_is_rejected() -> None:
+    with pytest.raises(InvalidPayload, match="id: missing"):
+        parse_card_prices(load("empty-body.json"))
 
 
 @pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json"])
@@ -106,7 +158,7 @@ def test_absurd_price_parses_and_is_left_to_anomaly_detection() -> None:
     """A positive, finite price is never rejected for its size here: flagging it
     `ANOMALOUS_INPUT` is P3 (context §6.3); the contract only keeps it exact."""
     keys = by_key(parse_card_prices(load("absurd-price.json")))
-    assert keys[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("9999999.99")
+    assert keys[("base", PriceType.MARKETPLACE_TREND, None)] == Decimal("9999999.99")
 
 
 def test_fixtures_are_small() -> None:

@@ -148,7 +148,7 @@ _SET = TypeAdapter(SetDetail)
 _CARD = TypeAdapter(Card)
 
 
-def _validate[T](adapter: TypeAdapter[T], payload: str | bytes) -> T:
+def validate_payload[T](adapter: TypeAdapter[T], payload: str | bytes) -> T:
     try:
         return adapter.validate_json(payload)
     except ValidationError as error:
@@ -165,7 +165,7 @@ def _validate[T](adapter: TypeAdapter[T], payload: str | bytes) -> T:
 
 
 def parse_set_list(payload: str | bytes) -> tuple[SetSummary, ...]:
-    sets: list[SetSummary] = _validate(_SET_LIST, payload)
+    sets: list[SetSummary] = validate_payload(_SET_LIST, payload)
     if not sets:
         raise EmptyResult("TCGdex returned no sets")
     return tuple(sets)
@@ -173,11 +173,11 @@ def parse_set_list(payload: str | bytes) -> tuple[SetSummary, ...]:
 
 def parse_set(payload: str | bytes, *, allow_empty: bool = False) -> SetDetail:
     """`allow_empty`: the caller decides what an empty `cards` list means (one language)."""
-    detail = _validate(_SET, payload)
+    detail = validate_payload(_SET, payload)
     if not detail.cards and not allow_empty:
         raise EmptyResult(f"TCGdex set {detail.id!r} has no cards")
     return detail
 
 
 def parse_card(payload: str | bytes) -> Card:
-    return _validate(_CARD, payload)
+    return validate_payload(_CARD, payload)

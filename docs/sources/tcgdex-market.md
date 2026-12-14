@@ -22,7 +22,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | VAT | Not stated |
 | Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z |
 | Storing history allowed | **Not stated** by the source; accepted as a risk by the Owner for personal, non-commercial use (OD-07, below) |
-| Coverage | Singles only (EN samples carry Cardmarket `idProduct`, e.g. 733794; whether ES cards carry the same id is **not verified**; JP singles are separate Cardmarket products). ES and EN of a card carry the same `idProduct` and the same prices (`sv03.5-001`, checked 2026-12-14): Cardmarket prices a single across languages. No sealed. |
+| Coverage | Singles only (EN and ES cards carry Cardmarket `idProduct`, e.g. 733794; JP singles are separate Cardmarket products). ES and EN of a card carry the same `idProduct` and the same prices (`sv03.5-001`, checked 2026-12-14): Cardmarket prices a single across languages. No sealed. |
 
 ## Notes
 - **OD-07 and risk acceptance (Owner, 2026-12-14):** option 3 of SPIKE-02-01: TCGdex pricing now, the Cardmarket price guide later if its terms allow it. The Owner accepts using the EUR prices TCGdex serves (Cardmarket data, with no published licence or storage terms) and storing their history for personal, non-commercial use; only a watchlist of sets is queried, once a day, at ≤ 1 request/s; if TCGdex or Cardmarket forbid it or block access, the source becomes `DISABLED` and is never worked around. The verdict moves from RESTRICTED to ALLOWED under this acceptance. Data contract: [`market-tcgdex-market-v1.md`](../data-contracts/market-tcgdex-market-v1.md).
