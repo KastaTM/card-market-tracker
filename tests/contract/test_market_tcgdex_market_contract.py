@@ -102,7 +102,6 @@ def mutate(change: Callable[[dict[str, Any]], object], root: bool = False) -> by
         (lambda b: b.pop("avg"), False, "pricing.cardmarket.avg: missing"),
         (lambda b: b.update(updated="2026-12-14T12:29:57"), False, "pricing.cardmarket.updated"),
         (lambda c: c.update(pricing=None), True, "<root>: value_error"),
-        (lambda c: c["pricing"].update(cardmarket=None), True, "pricing: value_error"),
     ],
 )
 def test_more_contract_violations(
@@ -134,7 +133,7 @@ def test_empty_body_is_rejected() -> None:
         parse_card_prices(load("empty-body.json"))
 
 
-@pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json"])
+@pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json", "null-cardmarket.json"])
 def test_card_without_a_cardmarket_block_has_no_prices(name: str) -> None:
     """TCGdex omits a provider when the card is not listed there: not an error per card."""
     assert parse_card_prices(load(name)) == ()

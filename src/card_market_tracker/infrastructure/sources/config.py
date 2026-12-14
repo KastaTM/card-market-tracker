@@ -69,6 +69,8 @@ class Schedule(_Strict):
 class SourceConfig(_Strict):
     budgets: Budgets
     schedule: Schedule | None = None
+    # Set codes a market source fetches when no `--set` is given (P02 INC-02-06).
+    watchlist: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
 
 
 class SchedulerConfig(_Strict):

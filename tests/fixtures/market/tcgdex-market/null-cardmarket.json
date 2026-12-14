@@ -1,0 +1,24 @@
+{
+  "id": "sv06.5-095",
+  "localId": "095",
+  "name": "Pecharunt ex",
+  "set": {
+    "id": "sv06.5",
+    "name": "Shrouded Fable"
+  },
+  "pricing": {
+    "cardmarket": null,
+    "tcgplayer": {
+      "unit": "USD",
+      "updated": "2026-12-14T12:29:58.400Z",
+      "holofoil": {
+        "productId": 560406,
+        "lowPrice": 17,
+        "midPrice": 22.06,
+        "highPrice": 187.08,
+        "marketPrice": 21.36,
+        "directLowPrice": 32.47
+      }
+    }
+  }
+}

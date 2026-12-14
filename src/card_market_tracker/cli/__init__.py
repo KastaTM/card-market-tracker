@@ -63,6 +63,10 @@ from card_market_tracker.infrastructure.sources.health import (
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome
 from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
 from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
+from card_market_tracker.infrastructure.sources.tcgdex.market import (
+    MARKET_SOURCE,
+    TcgdexMarketAdapter,
+)
 from card_market_tracker.normalization.catalog_service import CatalogService
 
 EXIT_OK, EXIT_UNHEALTHY, EXIT_CONFIG = 0, 1, 2
@@ -87,6 +91,13 @@ def _parser() -> argparse.ArgumentParser:
     importer.add_argument("--source", required=True, choices=sorted(SOURCES))
     importer.add_argument(
         "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
+    )
+    market = commands.add_parser("market", help="market prices (not stored before P3)")
+    market_commands = market.add_subparsers(dest="market_command")
+    fetch = market_commands.add_parser("fetch", help="fetch, map and normalize market prices")
+    fetch.add_argument("--source", required=True, choices=sorted(MARKET_SOURCES))
+    fetch.add_argument(
+        "--set", dest="set_id", type=_set_id, help="one set code (default: the source's watchlist)"
     )
     sources = commands.add_parser("sources", help="source health (config/sources.toml)")
     sources_commands = sources.add_subparsers(dest="sources_command")
@@ -130,6 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         or (args.command == "db" and args.db_command is None)
         or (args.command == "catalog" and args.catalog_command is None)
         or (args.command == "sources" and args.sources_command is None)
+        or (args.command == "market" and args.market_command is None)
     ):
         parser.print_help()
         return EXIT_CONFIG
@@ -167,6 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _catalog_import(args.source, args.set_id, settings.data_dir)
     if args.command == "sources":
         return _sources(args.sources_command, getattr(args, "source_id", None), settings.data_dir)
+    if args.command == "market":
+        return _market_fetch(args.source, args.set_id, settings.data_dir)
     if args.command == "run":
         return run.serve(settings, client_factory=lambda source: source_client(source))
     return _healthcheck(settings, run_id)
@@ -216,7 +230,7 @@ CURATED_SEALED_DIR = Path("catalog", "sealed")  # under the data dir
 def source_client(source: str) -> SourceClient:
     """The HTTP client for `source` (tests replace this to use a mock transport)."""
     user_agent = f"card-market-tracker/{version('card-market-tracker')} (personal catalog sync)"
-    return SourceClient(tcgdex_policy(user_agent), limiter=HOST_LIMITER)
+    return SourceClient(tcgdex_policy(user_agent, source), limiter=HOST_LIMITER)
 
 
 def _not_at_head(path: Path) -> str | None:
@@ -294,6 +308,72 @@ def _health_json(health: SourceHealth) -> dict[str, object]:
         key: value.isoformat() if isinstance(value, datetime) else value
         for key, value in asdict(health).items()
     }
+
+
+MARKET_SOURCES = (MARKET_SOURCE,)
+
+
+def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
+    """`market fetch` through the runner with the manual budget (P02 AC-10): validates, maps
+    and normalizes prices into observations, which are counted, never stored (P3)."""
+    budget = _manual_budget(source)
+    if budget is None:
+        return EXIT_CONFIG
+    set_ids = (set_id,) if set_id else tuple(load_sources_config().sources[source].watchlist)
+    if not set_ids:
+        log.error(
+            "config.invalid",
+            extra={
+                "error_category": ErrorCategory.CONFIG_ERROR,
+                "error": f"no --set and an empty watchlist for {source}",
+            },
+        )
+        return EXIT_CONFIG
+    path = database_path(data_dir)
+    error = _not_at_head(path)
+    if error is not None:
+        log.error(
+            "market.fetch.failed",
+            extra={"error_category": ErrorCategory.STORAGE_ERROR, "source": source, "error": error},
+        )
+        return EXIT_UNHEALTHY
+    engine = create_db_engine(path)
+    adapter = TcgdexMarketAdapter(CatalogService(CATALOG_AUTHORITIES), set_ids=set_ids)
+    stop_event = threading.Event()
+    try:
+        with writer_lock(data_dir), stop_on_signals(stop_event):  # candidates are writes
+            report = Runner(SqlSourceHealthStore(engine)).run(
+                adapter,
+                client_factory=lambda: source_client(source),
+                budget=budget,
+                uow=SqlUnitOfWork(engine),
+                stop_event=stop_event,
+            )
+    except (StorageLockError, OSError) as exc:
+        log.error(
+            "market.fetch.failed",
+            extra={
+                "error_category": ErrorCategory.STORAGE_ERROR,
+                "source": source,
+                "error": str(exc),
+            },
+        )
+        return EXIT_UNHEALTHY
+    finally:
+        engine.dispose()
+    summary = {"source": source, "sets": list(set_ids), **asdict(adapter.counts)}
+    if report.outcome is RunOutcome.SUCCEEDED:
+        log.info("market.fetch.completed", extra={"counts": asdict(adapter.counts)})
+        print(json.dumps({"status": "ok", **summary}))
+        return EXIT_OK
+    extra: dict[str, object] = {"source": source, "outcome": report.outcome.value}
+    if report.outcome is RunOutcome.SKIPPED_DISABLED:
+        extra["hint"] = f"the source is DISABLED: `cmt sources enable {source}`"
+    elif report.category is not None:
+        extra["error_category"] = report.category
+    log.error("market.fetch.failed", extra={**extra, "counts": asdict(adapter.counts)})
+    print(json.dumps({"status": "failed", **summary, "outcome": report.outcome.value}))
+    return EXIT_UNHEALTHY
 
 
 def _manual_budget(source: str) -> Budget | None:

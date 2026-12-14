@@ -1,0 +1,275 @@
+"""TCGdex card pricing on the adapter framework (P02 AC-10, ADR-0005).
+
+`cmt market fetch --source tcgdex-market` reads each card of a set once (prices are
+the same in every language, so one language is enough), validates the pricing block
+(`market-tcgdex-market-v1`), maps each priced printing to canonical products and
+normalizes it into `MarketObservation`s, which are kept in memory, never stored (P3).
+
+Mapping (Owner decisions, 2026-12-14):
+- **Identity:** the price comes inside the TCGdex card, so it reuses the TCGdex
+  catalog's own mapping `card:<id>:<language>:<flag>` (source `tcgdex`), read only. No
+  mapping is created for `tcgdex-market`: a market source never creates catalog
+  entries, and a copy would add nothing (an ADR-0004 clarification for market sources).
+- **Language (option A):** one price is observed for every language's canonical
+  product the catalog holds, marked `language_agnostic`.
+- **Printing:** `base` is the card's own printing, the one of `normal`/`holo` flagged
+  `true`; `foil` is `reverse`. No or several candidates → `INCOMPLETE_KEY` / `AMBIGUOUS`.
+- **No product:** the printing goes to the review queue under `tcgdex-market`,
+  external ID `card:<id>:<printing>`, as `SET_NOT_FOUND` (the catalog has not imported
+  the set) or `NO_MATCH`; a later run that links it marks that candidate `LINKED`.
+
+One card is one unit with the `continue` policy: a bad card is counted and the run
+goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from typing import Any, cast
+
+from card_market_tracker.catalog.enums import CandidateReason, EntityType
+from card_market_tracker.catalog.repositories import CatalogRepositories, UnitOfWork
+from card_market_tracker.infrastructure.http import SourceRequestError
+from card_market_tracker.infrastructure.logging import ErrorCategory
+from card_market_tracker.infrastructure.sources.catalog_import import (
+    CatalogImportError,
+    catalog_counter,
+)
+from card_market_tracker.infrastructure.sources.framework import (
+    RunContext,
+    RunResult,
+    UnitFailurePolicy,
+)
+from card_market_tracker.infrastructure.sources.tcgdex.contract import (
+    Card,
+    EmptyResult,
+    InvalidPayload,
+    TcgdexLanguage,
+    id_path_segment,
+    parse_card,
+    parse_set,
+)
+from card_market_tracker.infrastructure.sources.tcgdex.mapper import SOURCE as CATALOG_SOURCE
+from card_market_tracker.infrastructure.sources.tcgdex.mapper import set_external_id
+from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
+    MarketPrice,
+    Printing,
+    parse_card_prices,
+)
+from card_market_tracker.normalization.catalog_service import CatalogService
+from card_market_tracker.observations.market import MarketObservation
+
+MARKET_SOURCE = "tcgdex-market"
+LANGUAGES: tuple[TcgdexLanguage, ...] = ("en", "es")  # the catalog's languages (OD-01)
+NOT_FOUND = 404
+
+
+@dataclass
+class MarketCounts:
+    cards: int = 0  # card payloads read
+    priced_cards: int = 0  # with at least one EUR price
+    unpriced_cards: int = 0  # no Cardmarket block, or every price null/0
+    skipped_cards: int = 0  # listed by the set, 404 on fetch
+    prices: int = 0  # validated price records
+    linked: int = 0  # printings linked to at least one canonical product
+    candidates: int = 0  # printings sent to (or refreshed in) the review queue
+    observations: int = 0
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def resolve_flag(card: Card, printing: Printing) -> str | CandidateReason:
+    """The TCGdex variant flag of a priced printing, or why it cannot be resolved."""
+    flags = {flag for flag, present in (card.variants or {}).items() if present}
+    if printing == "foil":
+        return "reverse" if "reverse" in flags else CandidateReason.INCOMPLETE_KEY
+    base = flags & {"normal", "holo"}
+    if len(base) == 1:
+        return base.pop()
+    return CandidateReason.AMBIGUOUS if base else CandidateReason.INCOMPLETE_KEY
+
+
+class TcgdexMarketAdapter:
+    source_id = MARKET_SOURCE
+    on_unit_failure = UnitFailurePolicy.CONTINUE
+
+    def __init__(
+        self,
+        service: CatalogService,
+        *,
+        set_ids: tuple[str, ...],
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        if not set_ids:
+            raise ValueError("a market fetch needs at least one set")
+        self._service, self._set_ids, self._clock = service, set_ids, clock
+        self.counts = MarketCounts()
+        self.observations: list[MarketObservation] = []
+
+    def run(self, ctx: RunContext) -> RunResult:
+        if ctx.client is None or ctx.uow is None:
+            raise TypeError("the market adapter needs the run's client and unit of work")
+        self._client, self._uow = ctx.client, cast(UnitOfWork, ctx.uow)
+        for set_id in self._set_ids:
+            language, card_ids = self._cards_of(set_id)
+            for card_id in card_ids:
+                with ctx.unit(f"card:{card_id}"):
+                    ctx.check_stop()
+                    self._card(set_id, language, card_id)
+        counts = self.counts
+        return RunResult(
+            items_seen=counts.priced_cards,  # zero prices in the whole run is EMPTY_RESULT
+            units_done=counts.cards + counts.skipped_cards,
+            counts=asdict(counts),
+        )
+
+    def _get(self, path: str) -> bytes | None:
+        try:
+            return self._client.get(path)
+        except SourceRequestError as error:
+            if error.status == NOT_FOUND:
+                return None
+            raise CatalogImportError(error.category, str(error)) from error
+
+    def _cards_of(self, set_id: str) -> tuple[TcgdexLanguage, list[str]]:
+        """The first catalog language that lists the set with cards: prices are the same
+        in every language, so each card is read once."""
+        for language in LANGUAGES:
+            body = self._get(f"/{language}/sets/{id_path_segment(set_id)}")
+            if body is None:
+                continue
+            try:
+                detail = parse_set(body, allow_empty=True)
+            except InvalidPayload as error:
+                raise CatalogImportError(ErrorCategory.INVALID_PAYLOAD, str(error)) from error
+            if detail.id != set_id:
+                raise CatalogImportError(
+                    ErrorCategory.INVALID_PAYLOAD, f"asked for set {set_id!r}, got {detail.id!r}"
+                )
+            if detail.cards:
+                return language, [summary.id for summary in detail.cards]
+        raise CatalogImportError(
+            ErrorCategory.EMPTY_RESULT, f"set {set_id!r} not found or has no cards", set_id=set_id
+        )
+
+    def _card(self, set_id: str, language: TcgdexLanguage, card_id: str) -> None:
+        body = self._get(f"/{language}/cards/{id_path_segment(card_id)}")
+        if body is None:
+            self.counts.skipped_cards += 1
+            return
+        try:
+            card, prices = parse_card(body), parse_card_prices(body)
+        except (InvalidPayload, EmptyResult) as error:
+            raise CatalogImportError(
+                ErrorCategory.INVALID_PAYLOAD, str(error), set_id=set_id
+            ) from error
+        if card.set.id != set_id:
+            raise CatalogImportError(
+                ErrorCategory.INVALID_PAYLOAD,
+                f"card {card.id!r} belongs to set {card.set.id!r}, not {set_id!r}",
+                set_id=set_id,
+            )
+        fetched_at = self._clock()
+        self.counts.cards += 1
+        if not prices:
+            self.counts.unpriced_cards += 1
+            return
+        self.counts.priced_cards += 1
+        self.counts.prices += len(prices)
+        printings = sorted({price.printing for price in prices})
+        observations: list[MarketObservation] = []
+        with self._uow.transaction() as repos:
+            for printing in printings:
+                group = [price for price in prices if price.printing == printing]
+                observations.extend(self._apply(repos, card, set_id, printing, group, fetched_at))
+        # After commit, so a rolled-back card adds nothing.
+        self.observations.extend(observations)
+        self.counts.observations += len(observations)
+        catalog_counter("products_processed_total").inc(len(printings), source=MARKET_SOURCE)
+
+    def _apply(
+        self,
+        repos: CatalogRepositories,
+        card: Card,
+        set_id: str,
+        printing: Printing,
+        prices: list[MarketPrice],
+        fetched_at: datetime,
+    ) -> list[MarketObservation]:
+        external_id = f"card:{card.id}:{printing}"
+        flag = resolve_flag(card, printing)
+        products = [] if isinstance(flag, CandidateReason) else self._products(repos, card, flag)
+        if products:
+            self.counts.linked += 1
+            self._service.link_open_candidate(
+                repos, source=MARKET_SOURCE, external_id=external_id, product_id=products[0]
+            )
+            return [
+                _observation(price, fetched_at, product_id=product_id)
+                for product_id in products
+                for price in prices
+            ]
+        reason = flag if isinstance(flag, CandidateReason) else self._why_unmatched(repos, set_id)
+        record: dict[str, Any] = {
+            "card_id": card.id,
+            "set_id": set_id,
+            "local_id": card.localId,
+            "printing": printing,
+            "variants": card.variants,
+            "id_product": prices[0].id_product,
+        }
+        result = self._service.queue_candidate(
+            repos,
+            source=MARKET_SOURCE,
+            external_id=external_id,
+            reason=reason,
+            ingestion_record=record,
+        )
+        self.counts.candidates += 1
+        return [
+            _observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices
+        ]
+
+    @staticmethod
+    def _products(repos: CatalogRepositories, card: Card, flag: str) -> list[int]:
+        """Every language's canonical product of this printing, through the catalog's mapping."""
+        found = []
+        for language in LANGUAGES:
+            mapping = repos.mappings.find(CATALOG_SOURCE, f"card:{card.id}:{language}:{flag}")
+            if mapping is not None and mapping.entity_type is EntityType.PRODUCT:
+                found.append(mapping.canonical_id)
+        return found
+
+    @staticmethod
+    def _why_unmatched(repos: CatalogRepositories, set_id: str) -> CandidateReason:
+        known = any(
+            repos.mappings.find(CATALOG_SOURCE, set_external_id(set_id, language)) is not None
+            for language in LANGUAGES
+        )
+        return CandidateReason.NO_MATCH if known else CandidateReason.SET_NOT_FOUND
+
+
+def _observation(
+    price: MarketPrice,
+    fetched_at: datetime,
+    *,
+    product_id: int | None = None,
+    candidate_id: int | None = None,
+) -> MarketObservation:
+    return MarketObservation(
+        source=MARKET_SOURCE,
+        product_id=product_id,
+        candidate_id=candidate_id,
+        price_type=price.price_type,
+        window_days=price.window_days,
+        amount=price.amount,
+        currency=price.currency,
+        vat=price.vat,
+        observed_at=price.observed_at,
+        fetched_at=fetched_at.astimezone(UTC),
+        language_agnostic=True,
+    )
