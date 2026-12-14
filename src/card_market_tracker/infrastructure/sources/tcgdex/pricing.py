@@ -43,6 +43,9 @@ _ISO_4217 = re.compile(r"[A-Z]{3}")
 # foil printing (usually reverse holo). Resolved to catalog variants in INC-02-06.
 Printing = Literal["base", "foil"]
 CENT = Decimal("0.01")
+# Storable bound, not a plausibility check: P3 stores minor units in a SQLite INTEGER
+# (int64, about 9.2e18 cents). Judging an absurd price stays P3 (`ANOMALOUS_INPUT`).
+MAX_PRICE = Decimal(10) ** 16
 
 
 def _price(value: object) -> Decimal | None:
@@ -51,11 +54,16 @@ def _price(value: object) -> Decimal | None:
     # A JSON number only: a string or boolean price is a schema change.
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError("expected a JSON number or null")
-    amount = Decimal(str(value))  # shortest repr: 0.17 stays 0.17, never 0.1700000000000000122
-    if not amount.is_finite() or amount < 0:
-        raise ValueError("expected a finite, non-negative price")
-    if amount != amount.quantize(CENT):
-        raise ValueError("expected a price in cents (at most two decimals)")
+    try:
+        amount = Decimal(str(value))  # shortest repr: 0.17 stays 0.17, never 0.17000000000000001
+        if not amount.is_finite() or amount < 0:
+            raise ValueError("expected a finite, non-negative price")
+        if amount >= MAX_PRICE:  # checked first: `quantize` fails past 28 digits
+            raise ValueError("price above the storable bound")
+        if amount != amount.quantize(CENT):
+            raise ValueError("expected a price in cents (at most two decimals)")
+    except ArithmeticError:  # any other `decimal` failure is a contract violation too
+        raise ValueError("not a representable price") from None
     return None if amount == 0 else amount  # `trend-holo: 0` on a card with no holo
 
 

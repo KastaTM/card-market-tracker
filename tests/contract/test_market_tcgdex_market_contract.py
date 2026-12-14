@@ -119,6 +119,16 @@ def test_non_finite_price_is_rejected() -> None:
         parse_card_prices(payload)
 
 
+@pytest.mark.parametrize("raw", [b"1e30", b"1" + b"0" * 39, b"10000000000000000"])
+def test_price_above_the_storable_bound_is_rejected(raw: bytes) -> None:
+    """RW-01: a huge number is a contract violation (`InvalidPayload`), never a raw
+    `decimal` error, and the message never carries the value."""
+    payload = load("card-sv03.5-001-en.json").replace(b'"trend": 0.16', b'"trend": ' + raw)
+    with pytest.raises(InvalidPayload, match=r"pricing\.cardmarket\.trend") as error:
+        parse_card_prices(payload)
+    assert raw.decode() not in str(error.value)
+
+
 def test_empty_body_is_rejected() -> None:
     with pytest.raises(InvalidPayload, match="id: missing"):
         parse_card_prices(load("empty-body.json"))
