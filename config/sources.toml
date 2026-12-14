@@ -35,6 +35,10 @@ max_duration_seconds = 1800
 max_requests = 1200
 max_duration_seconds = 1800
 
+# `cmt market fetch` without --set reads this list of set codes; empty until the Owner picks them.
+[sources.tcgdex-market]
+watchlist = []
+
 [sources.tcgdex-market.schedule]
 kind = "daily"
 at = "13:15"

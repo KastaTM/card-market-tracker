@@ -63,10 +63,11 @@ EXCLUDED_SERIES = frozenset({"tcgp"})
 NOT_FOUND = 404
 
 
-def tcgdex_policy(user_agent: str) -> HttpPolicy:
-    """Limits from `docs/sources/tcgdex.md`: ≤ 1 request/s, sequential."""
+def tcgdex_policy(user_agent: str, source: str = SOURCE) -> HttpPolicy:
+    """Limits from `docs/sources/tcgdex.md`: ≤ 1 request/s, sequential. `source` labels
+    the metrics (`tcgdex-market` shares the host and its limiter)."""
     return HttpPolicy(
-        source=SOURCE,
+        source=source,
         base_url="https://api.tcgdex.net/v2",
         user_agent=user_agent,
         timeout_seconds=10.0,

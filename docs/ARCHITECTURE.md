@@ -53,6 +53,11 @@ Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-schedul
 
 - **Skip rule** (TCGdex, TD-015): each stored set records a fingerprint, its `cardCount.total` per language from the set lists, in `source_unit_state` (migration `0006`), in the same transaction as the set. The scheduled delta resync skips a set whose fingerprint is unchanged, so a quiet night costs the two set lists and a run stopped by `BUDGET_EXCEEDED` continues the next night. The manual import never skips; a `--set` import records no fingerprint.
 
+## Market prices (P02)
+
+- **Contract:** `infrastructure/sources/tcgdex/pricing.py` ([market-tcgdex-market-v1](data-contracts/market-tcgdex-market-v1.md)): `Decimal` EUR prices in cents, each tagged with a §5.5 `PriceType` (`observations/prices.py`).
+- **Adapter** (`infrastructure/sources/tcgdex/market.py`, source `tcgdex-market`, policy `continue`, one card per unit): reads each card of a set once, in the first catalog language listing it; maps each priced printing to canonical products through the TCGdex catalog's mapping (read only, every language: option A) or queues it as a candidate under `tcgdex-market` (`SET_NOT_FOUND`, `NO_MATCH`, `INCOMPLETE_KEY`, `AMBIGUOUS`); normalizes into `MarketObservation` (`observations/market.py`), kept in memory only until P3 stores observations. No price in the whole run is `EMPTY_RESULT`.
+
 ## Scheduler (P02)
 
 Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/run.py`, loop in `infrastructure/sources/scheduler.py`).
@@ -79,5 +84,6 @@ Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/r
 | `cmt db current` | prints the current revision | 0, 1 |
 | `cmt catalog import --source tcgdex [--set <id>]` | imports sets and singles (`en`, `es`) through the adapter framework with the manual budget of `config/sources.toml`; needs a database at head | 0; 1 with the failure's `error_category` (`RATE_LIMITED` while `next_allowed_at` is ahead), when the source is `DISABLED`, or on Ctrl-C/SIGTERM (`ABORTED_SHUTDOWN`); 2 on a missing or invalid sources file |
 | `cmt catalog import --source curated-sealed` | imports the sealed products of `<data dir>/catalog/sealed/*.json` ([contract](data-contracts/catalog-sealed-curated-v1.md)); import the TCGdex sets first | 0, 1 with the failure's `error_category`, 2 with `--set` |
+| `cmt market fetch --source tcgdex-market [--set <code>]` | fetches, validates, maps and normalizes market prices (without `--set`: the source's `watchlist`) with the manual budget; unmatched printings go to the review queue; observations are counted, not stored; holds the writer lock | 0; 1 with the failure's `error_category` (`EMPTY_RESULT` when no price at all); 2 `CONFIG_ERROR` |
 | `cmt sources status` | JSON health per configured source, with the schedule flag as a separate field; needs a database at head | 0, 1 `STORAGE_ERROR`, 2 `CONFIG_ERROR` |
 | `cmt sources enable\|disable <id>` | leaves or enters `DISABLED` (reason `OWNER`); `enable` also clears `next_allowed_at`; logs the system event | 0, 1 `STORAGE_ERROR`, 2 unknown source or `CONFIG_ERROR` |

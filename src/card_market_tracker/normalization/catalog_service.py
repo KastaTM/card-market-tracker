@@ -26,7 +26,12 @@ from card_market_tracker.catalog.entities import (
     SealedProduct,
     Single,
 )
-from card_market_tracker.catalog.enums import CandidateStatus, EntityType, ProductLifecycle
+from card_market_tracker.catalog.enums import (
+    CandidateReason,
+    CandidateStatus,
+    EntityType,
+    ProductLifecycle,
+)
 from card_market_tracker.catalog.money import Money
 from card_market_tracker.catalog.repositories import CatalogRepositories
 from card_market_tracker.normalization.matching import (
@@ -77,6 +82,18 @@ class SealedAttributes:
     msrp: Money | None = None
     release_date: date | None = None
     lifecycle: ProductLifecycle = ProductLifecycle.UNKNOWN
+
+
+# ADR-0004 steps 1, 2 and 6; KEY_CONFLICT and PREVIOUSLY_REJECTED come only from matching.
+QUEUE_REASONS = frozenset(
+    {
+        CandidateReason.INCOMPLETE_KEY,
+        CandidateReason.AMBIGUOUS,
+        CandidateReason.UNSUPPORTED_VALUE,
+        CandidateReason.SET_NOT_FOUND,
+        CandidateReason.NO_MATCH,
+    }
+)
 
 
 class Applied(StrEnum):
@@ -168,7 +185,9 @@ class CatalogService:
         outcome = match_product(record, repos=repos, authorities=self._authorities)
         now = self._clock()
         if isinstance(outcome, ToCandidate):
-            return self._queue(repos, record, outcome, ingestion_record, now)
+            return self._queue(
+                repos, record.source, record.external_id, outcome, ingestion_record, now
+            )
         if isinstance(outcome, LinkExisting):
             product_id = outcome.canonical_id
             applied = Applied.LINKED
@@ -301,15 +320,50 @@ class CatalogService:
             msrp=attributes.msrp,
         )
 
+    def queue_candidate(
+        self,
+        repos: CatalogRepositories,
+        *,
+        source: str,
+        external_id: str,
+        reason: CandidateReason,
+        ingestion_record: Mapping[str, Any],
+    ) -> ApplyResult:
+        """Put a record that has no match input (a market record, P02 INC-02-06) in the
+        review queue with the same rules as `apply_product`: a `REJECTED` decision
+        stands, an `OPEN` candidate is refreshed, otherwise one is inserted. Only the
+        reasons a record without a match input can have are accepted."""
+        if reason not in QUEUE_REASONS:
+            raise ValueError(f"{reason} is not a reason to queue a record directly")
+        outcome = ToCandidate(reason)
+        return self._queue(repos, source, external_id, outcome, ingestion_record, self._clock())
+
+    def link_open_candidate(
+        self, repos: CatalogRepositories, *, source: str, external_id: str, product_id: int
+    ) -> int | None:
+        """The `OPEN` candidate of this record, if any, becomes `LINKED` (clarification 1)."""
+        candidate = repos.candidates.find_open(source, external_id)
+        if candidate is None:
+            return None
+        repos.candidates.update(
+            replace(
+                candidate,
+                status=CandidateStatus.LINKED,
+                linked_product_id=product_id,
+                last_seen_at=self._clock(),
+            )
+        )
+        return candidate.id
+
     @staticmethod
     def _queue(
         repos: CatalogRepositories,
-        record: ProductMatchInput,
+        source: str,
+        external_id: str,
         outcome: ToCandidate,
         ingestion_record: Mapping[str, Any],
         now: datetime,
     ) -> ApplyResult:
-        source, external_id = record.source, record.external_id
         latest = repos.candidates.find_latest(source, external_id)
         if (
             latest is not None

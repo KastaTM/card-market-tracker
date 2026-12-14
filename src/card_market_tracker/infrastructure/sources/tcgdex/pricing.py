@@ -2,17 +2,17 @@
 
 The `pricing.cardmarket` block of `GET /v2/{lang}/cards/{id}` is untrusted: it is
 validated here and only `MarketPrice` records cross the boundary. Prices are JSON
-numbers parsed to `Decimal` (never kept as `float`), in EUR only: Cardmarket prices
-in EUR, so any other unit is a schema change, and in cents: a price with more than two
+numbers parsed to `Decimal` (never kept as `float`), in EUR only: Cardmarket prices in
+EUR, so any other unit is a schema change, and in cents: a price with more than two
 decimals is rejected, so no accepted price can lose precision on its way through the
-JSON float. `null` or `0` means "no price" and
-yields no record. A card with no `cardmarket` block is not listed there: no records,
-not an error (a run that finds no price at all is `EMPTY_RESULT`, INC-02-06). The
-`tcgplayer` block (USD) is ignored. An explicit `null` block is a schema change, not
-"no prices". `updated` is TCGdex's timestamp for the block (it differs by seconds
-between the `en` and `es` payloads of one card), not a verified Cardmarket refresh
-time; INC-02-06 adds the fetch time. Size is never judged here: flagging an absurd
-price `ANOMALOUS_INPUT` is P3 (context §6.3).
+JSON float. `null` or `0` means "no price" and yields no record. A card with no
+`cardmarket` block is not listed there: no records, not an error (a run that finds no
+price at all is `EMPTY_RESULT`, INC-02-06). The `tcgplayer` block (USD) is ignored. An
+explicit `pricing: null` is a schema change; `cardmarket: null` (seen live) means not
+listed, like an absent block. `updated` is TCGdex's timestamp for the block (it differs
+by seconds between the `en` and `es` payloads of one card), not a verified Cardmarket
+refresh time; INC-02-06 adds the fetch time. Size is never judged here: flagging an
+absurd price `ANOMALOUS_INPUT` is P3 (context §6.3).
 """
 
 from __future__ import annotations
@@ -122,9 +122,11 @@ class _NoNullBlock(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _no_null_blocks(cls, data: object) -> object:
-        # Absent means "not listed"; an explicit null is a schema change (AC-09).
+        # An explicit `pricing: null` is a schema change (AC-09). `cardmarket: null` is
+        # how TCGdex marks a card not listed on Cardmarket (seen live on sv06.5-095..099,
+        # 2026-12-14): like an absent block, no prices.
         if isinstance(data, dict):
-            nulls = sorted(k for k in ("pricing", "cardmarket") if k in data and data[k] is None)
+            nulls = sorted(k for k in ("pricing",) if k in data and data[k] is None)
             if nulls:
                 raise ValueError(f"unexpected null in {', '.join(nulls)}")
         return data
