@@ -77,7 +77,8 @@ def _tcgdex_job(
 
 
 # Sources the scheduler can start. An enabled schedule for any other source is a
-# config error: the market schedule ships disabled and has no adapter yet (OD-07).
+# config error: the market schedule ships disabled; `tcgdex-market` runs only through
+# `cmt market fetch` until the Owner decides its cadence (docs/sources/tcgdex-market.md).
 ADAPTERS: dict[str, Callable[[Budget, Engine, Runner, ClientFactory], RunFunction]] = {
     "tcgdex": _tcgdex_job,
 }
