@@ -149,3 +149,32 @@ Drift found while collecting:
 Do not accept yet. The engineering scope is complete and green on `d35ecde`; two evidence items are missing. Close AC-01 with O-1 (then confirm with `GET /branches/main`), close AC-03 with the Orchestrator review comment on PR #43, decide PR #56, and then re-check this report (an addendum, not a rewrite) before the Orchestrator decision.
 
 READY_FOR_ORCHESTRATOR_REVIEW
+
+## Addendum — closing evidence (2026-12-15)
+
+Collected on 2026-12-15 against `origin/main` `7a2b08d59f610bafad516b779a41d6d503558975` (merge of PR #56). The sections above stay as written against `d35ecde`.
+
+- **PR [#56](https://github.com/KastaTM/card-market-tracker/pull/56)** (Lane A) merged as `7a2b08d`, head `2d69bad`:
+  - [ADR-0007](../../adr/0007-market-sources-resolve-through-authority-mappings.md) is `Accepted`. The Owner approved it on the PR ("ADR-0007 approved") before the one-line Status flip.
+  - Orchestrator reviews: REWORK_REQUIRED on `11ec580` (RW-01..03, documentation), then ACCEPTED on `3e71c45` and on `2d69bad`, both delegated.
+  - `lane-policy` was green on the head.
+  - The PR also reconciled STATUS, recorded the Cardmarket-file ruling and fixed the stale `cli/run.py` comment.
+- **Gates** on `7a2b08d`, from `gates-report` check-run [152120584701](https://github.com/KastaTM/card-market-tracker/runs/152120584701): format, lint, types, docs-layout, security and docker PASS; tests PASS with 1213 passed; coverage PASS at 95.00 % (baseline 93.96 %). `docker (linux/amd64)` and `docker (linux/arm64)` succeeded.
+- **AC-01: MET.** Read-only `gh api repos/KastaTM/card-market-tracker/branches/main` returns `required_status_checks.contexts = ["gates", "docker (linux/amd64)", "docker (linux/arm64)", "lane-policy"]`, so O-1 is done (Owner, 2026-12-15). The rest of the AC-01 evidence is unchanged from above.
+- **AC-03: MET.** The Orchestrator review comment on PR #43 now exists: [`Orchestrator review: 3aaf45b… ACCEPTED`](https://github.com/KastaTM/card-market-tracker/pull/43#issuecomment-7717052264), a delegated post-merge review. It checked each of the 8 market source files field by field at the head of #43, plus `spike-02-01-findings.md`.
+  - Its medium finding, the spike's 4 `HEAD` requests and 3 range reads on the Cardmarket files, is ruled on in [`cardmarket-price-guide.md`](../../sources/cardmarket-price-guide.md): no automated requests until the Owner clears the Cardmarket terms.
+- **Open issue 3 (ADR-0007): closed.**
+- **Every AC is now MET** (AC-01…AC-14).
+
+```
+Proposed status:  READY_FOR_ACCEPTANCE
+```
+
+Still open, not blocking acceptance:
+- watchlist, market cadence and TD-019 before the market schedule is enabled;
+- TD-018;
+- the Cardmarket terms (OD-07 part 2);
+- the catalog-attribute ADR (0008);
+- the items carried over from P01.
+
+READY_FOR_ORCHESTRATOR_REVIEW
