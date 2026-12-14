@@ -1,0 +1,113 @@
+"""INC-02-05 (AC-09): `docs/data-contracts/market-tcgdex-market-v1.md`.
+
+The Cardmarket EUR block of a TCGdex card (`pricing.cardmarket`) parses into
+price records tagged with a §5.5 price type; prices are `Decimal`, never `float`.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from card_market_tracker.infrastructure.sources.tcgdex.contract import InvalidPayload
+from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
+    MarketPrice,
+    parse_card_prices,
+)
+from card_market_tracker.market.prices import PriceType, VatBasis
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "market" / "tcgdex-market"
+
+
+def load(name: str) -> bytes:
+    return (FIXTURES / name).read_bytes()
+
+
+def by_key(prices: tuple[MarketPrice, ...]) -> dict[tuple[str, PriceType, int | None], Decimal]:
+    return {(p.printing, p.price_type, p.window_days): p.amount for p in prices}
+
+
+def test_price_is_decimal_with_currency() -> None:
+    prices = parse_card_prices(load("card-sv03.5-001-en.json"))
+    assert prices
+    for price in prices:
+        assert type(price.amount) is Decimal
+        assert price.currency == "EUR"
+        assert price.vat is VatBasis.UNKNOWN  # no source states the VAT basis
+        assert price.observed_at == datetime(2026, 12, 14, 12, 29, 57, 818000, tzinfo=UTC)
+        assert (price.card_id, price.id_product) == ("sv03.5-001", 733596)
+    keys = by_key(prices)
+    assert keys[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.16")
+    assert keys[("normal", PriceType.MARKETPLACE_LOWEST, None)] == Decimal("0.02")
+    assert keys[("normal", PriceType.MARKETPLACE_AVG_SOLD, None)] == Decimal("0.17")
+    assert keys[("normal", PriceType.MARKETPLACE_AVG_SOLD, 30)] == Decimal("0.15")
+    assert keys[("holo", PriceType.MARKETPLACE_TREND, None)] == Decimal("0.43")
+    assert len(prices) == 12  # 6 normal + 6 holo
+
+
+def test_every_price_carries_a_section_5_5_type() -> None:
+    types = {p.price_type for p in parse_card_prices(load("card-sv03.5-001-en.json"))}
+    assert types == {
+        PriceType.MARKETPLACE_LOWEST,
+        PriceType.MARKETPLACE_TREND,
+        PriceType.MARKETPLACE_AVG_SOLD,
+    }
+
+
+def test_null_and_zero_mean_no_price() -> None:
+    """`avg-holo: null` and `trend-holo: 0` on a card with no holo printing: no record."""
+    prices = parse_card_prices(load("card-sv03.5-199-en.json"))
+    assert {p.printing for p in prices} == {"normal"}
+    assert by_key(prices)[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("314.49")
+
+
+def test_cardmarket_prices_are_the_same_product_in_every_language() -> None:
+    """Cardmarket prices a single across languages: ES and EN carry the same product."""
+    en = parse_card_prices(load("card-sv03.5-001-en.json"))
+    es = parse_card_prices(load("card-sv03.5-001-es.json"))
+    assert {p.id_product for p in en} == {p.id_product for p in es} == {733596}
+    assert by_key(en) == by_key(es)
+
+
+@pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json"])
+def test_card_without_a_cardmarket_block_has_no_prices(name: str) -> None:
+    """TCGdex omits a provider when the card is not listed there: not an error per card."""
+    assert parse_card_prices(load(name)) == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "problem"),
+    [
+        ("missing-unit.json", "pricing.cardmarket.unit: missing"),
+        ("null-updated.json", "pricing.cardmarket.updated"),
+        ("price-as-string.json", "pricing.cardmarket.trend"),
+        ("non-eur.json", "pricing.cardmarket.unit"),
+        ("non-iso-currency.json", "pricing.cardmarket.unit"),
+        ("negative-price.json", "pricing.cardmarket.low"),
+        ("malformed.json", "json_invalid"),
+    ],
+)
+def test_contract_violations_are_rejected(name: str, problem: str) -> None:
+    with pytest.raises(InvalidPayload, match="contract violation") as error:
+        parse_card_prices(load(name))
+    assert problem in str(error.value)
+
+
+def test_violation_message_never_carries_the_input_value() -> None:
+    with pytest.raises(InvalidPayload) as error:
+        parse_card_prices(load("non-iso-currency.json"))
+    assert "Euro" not in str(error.value)
+
+
+def test_absurd_price_parses_and_is_left_to_anomaly_detection() -> None:
+    """A positive, finite price is never rejected for its size here: flagging it
+    `ANOMALOUS_INPUT` is P3 (context §6.3); the contract only keeps it exact."""
+    keys = by_key(parse_card_prices(load("absurd-price.json")))
+    assert keys[("normal", PriceType.MARKETPLACE_TREND, None)] == Decimal("9999999.99")
+
+
+def test_fixtures_are_small() -> None:
+    assert all(path.stat().st_size < 4_000 for path in FIXTURES.iterdir())

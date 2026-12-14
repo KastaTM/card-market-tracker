@@ -1,0 +1,40 @@
+{
+  "id": "sv03.5-199",
+  "localId": "199",
+  "name": "Charizard ex",
+  "set": {
+    "id": "sv03.5",
+    "name": "151"
+  },
+  "pricing": {
+    "cardmarket": {
+      "updated": "2026-12-14T12:29:57.826Z",
+      "unit": "EUR",
+      "idProduct": 733794,
+      "avg": 337.11,
+      "low": 198,
+      "trend": 314.49,
+      "avg1": 293,
+      "avg7": 337.19,
+      "avg30": 308.08,
+      "avg-holo": null,
+      "low-holo": null,
+      "trend-holo": 0,
+      "avg1-holo": null,
+      "avg7-holo": null,
+      "avg30-holo": null
+    },
+    "tcgplayer": {
+      "unit": "USD",
+      "updated": "2026-12-14T12:29:58.380Z",
+      "holofoil": {
+        "productId": 517045,
+        "lowPrice": 235,
+        "midPrice": 337.5,
+        "highPrice": 10000,
+        "marketPrice": 299.91,
+        "directLowPrice": 264.55
+      }
+    }
+  }
+}
