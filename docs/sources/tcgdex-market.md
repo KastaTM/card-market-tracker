@@ -11,7 +11,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Rate limit | None documented. Self-imposed: ≤ 1 request/s, sequential (current `tcgdex_policy`). One request per card. |
 | Polling interval | Proposed (SPIKE-02-01): once a day, after 13:00 UTC, for a watchlist of sets only (see findings). Not decided: OD-10 (Owner, 2026-12-13) covered the TCGdex catalog only. `config/sources.toml` carries it as the market schedule with `enabled = false` (AC-11); `cmt run` refuses to start with it enabled while no adapter exists. |
 | Owner module | `observations` (adapter would live in `infrastructure/sources/tcgdex/`) |
-| Verdict | RESTRICTED (checked 2026-12-12) |
+| Verdict | ALLOWED under the Owner's risk acceptance (OD-07, 2026-12-14; was RESTRICTED, checked 2026-12-12) |
 | Health status | DISABLED (no adapter) |
 
 ## Market fields
@@ -21,10 +21,11 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Currency | `cardmarket.unit` = `EUR` (verified on `sv03.5-001`, `sv03.5-199`) |
 | VAT | Not stated |
 | Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z |
-| Storing history allowed | **Not stated** (neither allowed nor forbidden) |
-| Coverage | Singles only (EN samples carry Cardmarket `idProduct`, e.g. 733794; whether ES cards carry the same id is **not verified**; JP singles are separate Cardmarket products). No sealed. |
+| Storing history allowed | **Not stated** by the source; accepted as a risk by the Owner for personal, non-commercial use (OD-07, below) |
+| Coverage | Singles only (EN and ES cards carry Cardmarket `idProduct`, e.g. 733794; JP singles are separate Cardmarket products). ES and EN of a card carry the same `idProduct` and the same prices (`sv03.5-001`, checked 2026-12-14): Cardmarket prices a single across languages. No sealed. |
 
 ## Notes
+- **OD-07 and risk acceptance (Owner, 2026-12-14):** option 3 of SPIKE-02-01: TCGdex pricing now, the Cardmarket price guide later if its terms allow it. The Owner accepts using the EUR prices TCGdex serves (Cardmarket data, with no published licence or storage terms) and storing their history for personal, non-commercial use; only a watchlist of sets is queried, once a day, at ≤ 1 request/s; if TCGdex or Cardmarket forbid it or block access, the source becomes `DISABLED` and is never worked around. The verdict moves from RESTRICTED to ALLOWED under this acceptance. Data contract: [`market-tcgdex-market-v1.md`](../data-contracts/market-tcgdex-market-v1.md).
 - **Why RESTRICTED:** keyless, already integrated, EUR, daily; but the prices are Cardmarket's data re-served by a volunteer project with no stated licence or permission to store a history. Same kind of judgement call as OD-03; the Owner can accept the risk explicitly.
 - `idProduct` is Cardmarket's product id, so it doubles as an external-ID mapping to [`cardmarket-price-guide`](cardmarket-price-guide.md).
 - Null and zero values occur (`avg-holo: null`, `trend-holo: 0` on a card with no holo printing): zero must be read as "no price", never as €0.

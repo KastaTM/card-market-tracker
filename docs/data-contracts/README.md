@@ -6,3 +6,4 @@ One versioned contract per data boundary (external → ingestion → domain), pe
 |---|---|---|---|
 | [Catalog: TCGdex sets and singles](catalog-tcgdex-v1.md) | V1 | TCGdex REST API → catalog ingestion → matching input | Active |
 | [Catalog: curated sealed products](catalog-sealed-curated-v1.md) | V1 | Owner-curated files `data/catalog/sealed/` → catalog ingestion → matching input | Active |
+| [Market: TCGdex card pricing (Cardmarket EUR)](market-tcgdex-market-v1.md) | V1 | TCGdex `pricing.cardmarket` → market ingestion → `MarketPrice` records | Active |

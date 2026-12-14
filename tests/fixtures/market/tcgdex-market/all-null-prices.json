@@ -1,0 +1,48 @@
+{
+  "id": "sv03.5-001",
+  "localId": "001",
+  "name": "Bulbasaur",
+  "set": {
+    "id": "sv03.5",
+    "name": "151"
+  },
+  "pricing": {
+    "cardmarket": {
+      "updated": "2026-12-14T12:29:57.818Z",
+      "unit": "EUR",
+      "idProduct": 733596,
+      "avg": null,
+      "low": null,
+      "trend": null,
+      "avg1": null,
+      "avg7": null,
+      "avg30": null,
+      "avg-holo": null,
+      "low-holo": null,
+      "trend-holo": null,
+      "avg1-holo": null,
+      "avg7-holo": null,
+      "avg30-holo": null
+    },
+    "tcgplayer": {
+      "unit": "USD",
+      "updated": "2026-12-14T12:29:58.380Z",
+      "reverse-holofoil": {
+        "productId": 502552,
+        "lowPrice": 0.01,
+        "midPrice": 0.4,
+        "highPrice": 30,
+        "marketPrice": 0.42,
+        "directLowPrice": 0.4
+      },
+      "normal": {
+        "productId": 502552,
+        "lowPrice": 0.01,
+        "midPrice": 0.27,
+        "highPrice": 14.69,
+        "marketPrice": 0.3,
+        "directLowPrice": null
+      }
+    }
+  }
+}
