@@ -4,7 +4,7 @@ Contract: [`contract.md`](contract.md). Template: context Appendix E.
 
 **Every increment:** test-first; `reviewer` before the PR, plus the reviewers the brief names; exactly one `lane:` label; Increment Report (Appendix F) as PR body; STATUS row updated in the same PR; then Executor workflow step 7 (Lane A review, Owner's merge OK, next ready increment or stop).
 
-**Done when, for all:** gates PASS and every required check green on the head SHA · reviews resolved · STATUS updated · Owner's OK on the PR. Lane A also needs the `Orchestrator review: <head SHA> ACCEPTED` comment and its label. A brief adds only what goes beyond this.
+**Done when, for all:** gates PASS and every required check green on the head SHA · reviews resolved · STATUS updated · Owner's OK for that PR, given in chat. Lane A also needs the `Orchestrator review: <head SHA> ACCEPTED` comment and its label. A brief adds only what goes beyond this.
 
 **Executor prompt** (the same for every increment; change the ID, title and lane):
 
@@ -13,7 +13,7 @@ Increment: INC-03-XX — <title> · Lane <A|B>
 Read: AGENTS.md, docs/STATUS.md, docs/phases/P03-observations/increments.md (#INC-03-XX), contract.md
 Model: Claude Opus 5.5 · high
 Notes: —
-Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Merge only after the Owner's OK on the PR.
+Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Merge only after the Owner's OK for that PR, given in chat.
 ```
 
 ---
@@ -25,7 +25,7 @@ INC-03-01 — Process fixes and coverage-baseline check     Lane: A (CI, agent t
 Covers: AC-01      Depends on: PR #60
 ```
 **Change:**
-- `.claude/skills/cmt-increment-brief/SKILL.md`: the executor prompt ends "Merge only after the Owner's OK on the PR"; a live-run bug gets its `tests/regression/` case in the same PR; a workflow-trigger change is checked against the repo's Actions policy before it merges (P02: `pull_request_target` ended in `startup_failure` on PR #52).
+- `.claude/skills/cmt-increment-brief/SKILL.md`: the executor prompt ends "Merge only after the Owner's OK for that PR, given in chat"; a live-run bug gets its `tests/regression/` case in the same PR; a workflow-trigger change is checked against the repo's Actions policy before it merges (P02: `pull_request_target` ended in `startup_failure` on PR #52).
 - `.claude/skills/cmt-phase-contract/SKILL.md` ("open a PR for the Owner to merge") and `.claude/skills/cmt-phase-review/SKILL.md` ("ask first" before posting the verdict): align both with `AGENTS.md` "Who reviews" and Executor workflow step 7. Wording only (PR #60 review, L-5; Owner 2026-12-15).
 - `REVIEW.md`: the regression-case and workflow-trigger points of the first item, as checklist items.
 - `.claude/skills/cmt-phase-report/SKILL.md`: before drafting, check every Owner action and every Lane A review comment; compute counts from the report's own tables.
