@@ -193,7 +193,10 @@ def coverage_problems(repo: str, pull: Any, get_json: GetJson) -> list[str]:
     problems = []
     head, base = read(BASELINE_FILE, _baseline_percent)
     if head < base:
-        problems.append(f"{BASELINE_FILE} is {head}, below {base} on the base branch")
+        problems.append(
+            f"{BASELINE_FILE} is {head}, below {base} on the base branch;"
+            " it only moves up (update the branch if the PR does not touch it)"
+        )
     head, base = read(PYPROJECT_FILE, _coverage_config)
     if head != base and "lane:A" not in labels:
         problems.append(
