@@ -178,3 +178,23 @@ Still open, not blocking acceptance:
 - the items carried over from P01.
 
 READY_FOR_ORCHESTRATOR_REVIEW
+
+## Addendum — RW-01 (2026-12-15)
+
+Rework from the [phase review of `6e16046`](https://github.com/KastaTM/card-market-tracker/pull/57#issuecomment-7730750242) (REWORK_REQUIRED): the contract's Required tests → Regression rule was not met for the live `"cardmarket": null` bug. Evidence collected against `origin/main` `997b8d7e1fe353ccf6ff7da572de595ff15c7111`.
+
+- **PR [#58](https://github.com/KastaTM/card-market-tracker/pull/58)** (Lane C): head `b7370e4`, merged as `997b8d7` on 2026-12-15 10:03 UTC. CI on the head is green: `gates`, `docker` ×2, `gates-report` and `lane-policy`.
+- **Change:** `test_null_cardmarket_block_means_not_listed` in `tests/regression/test_tcgdex_market_live_run_bugs.py`, with the live payload of `sv06.5-095` in `tests/fixtures/regression/tcgdex-market/`.
+  - The case and its fixture were moved from the contract tests, not copied. No `src/` change.
+  - The test covers the parse and the whole run: one priced and one unlisted card end `SUCCEEDED` with 0 failed units.
+  - With the old rule put back, it fails with `INVALID_PAYLOAD`, `pricing: value_error`, the error of the live run. The Executor and the `reviewer` each checked this.
+- **Review:** `reviewer`, OK with two minor findings. One was this addendum. The other, a contract-test docstring that does not mention the `null` case, was left as is.
+- **Gates** on `997b8d7`, from `gates-report` check-run [152438086776](https://github.com/KastaTM/card-market-tracker/runs/152438086776): 8/8 PASS. 1213 tests passed; coverage 95.01 % (baseline 93.96 %; catalog 98.70 %, normalization 94.72 %, observations 100.00 %).
+- **ACs touched:** AC-09 and AC-10 stay MET. Every other AC is as in the closing-evidence addendum.
+- **Supersedes in the sections above:** the Tests table. Regression is now 5 (1 added in P02) and contract is 111; the total is unchanged at 1213.
+
+```
+Proposed status:  READY_FOR_ACCEPTANCE
+```
+
+READY_FOR_ORCHESTRATOR_REVIEW
