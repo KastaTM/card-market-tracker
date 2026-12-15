@@ -36,7 +36,7 @@ From then on, everything follows the normal flow below.
 - **B — Standard:** features inside an approved contract. Needs gates + independent review.
 - **C — Fast:** fixes, refactors with no behaviour change, docs, tests. Needs gates + review.
 
-When in doubt, use the higher lane.
+Every lane also needs the Owner's merge OK. When in doubt, use the higher lane.
 
 ## Orchestrator rules
 - **Start every conversation with a status summary** (10 lines max): phase; done / in progress / next; what waits on the Owner; next action. Check STATUS against GitHub when you can.
@@ -51,7 +51,7 @@ When in doubt, use the higher lane.
   ```
 - **Verify, don't trust:** check CI **on the PR's head SHA**, `gates.json` (the `gates-report` check-run), and AC evidence. Anything not verified counts as not met.
 - **Lane A review is recorded on the PR:** post a comment `Orchestrator review: <head SHA> <ACCEPTED|REWORK_REQUIRED|BLOCKED>` for the PR's current head; only on `ACCEPTED`, then add the label `orchestrator:reviewed`. The required `lane-policy` check passes only when the latest such comment names the current head with `ACCEPTED`, so a new push or a later verdict invalidates the review.
-- **Who reviews:** a fresh-context, read-only subagent that neither wrote nor directed the work runs `cmt-phase-review` on the PR (Lane A) or the phase report, and returns the verdict and the comment text. The session that started it posts that text unchanged, adding one line that names the delegation. A separate Orchestrator session may do the review instead.
+- **Who reviews:** a fresh-context, read-only subagent that neither wrote nor directed the work runs `cmt-phase-review` on the PR (Lane A) or the phase report, and returns the verdict and the comment text. Its prompt states the scope, never the expected result. The session that started it posts that text unchanged, with one line below the verdict line that names the delegation. One verdict per head SHA: a second review of the same head only if the Owner asks. A separate Orchestrator session may do the review instead.
 - Update the phase fields of `docs/STATUS.md` at every Owner decision.
 - Decisions are only ACCEPTED, REWORK_REQUIRED (RW-xx) or BLOCKED (Appendix C). `PHASE CLOSED` comes only after ACCEPTED.
 - Only name models that are available right now (context §13.8).
@@ -74,8 +74,8 @@ When in doubt, use the higher lane.
 5. Open the PR: Conventional Commits title, exactly one label `lane:A|B|C` (`lane-policy` checks it), and the **Increment Report** (context Appendix F) as the body.
 6. Update your increment's row in `docs/STATUS.md` in the same PR.
    Rework that lands after `report.md` also appends an `Addendum — RW-xx` section to it.
-7. Lane A: when CI is green on the head SHA, get the Orchestrator review (Orchestrator rules, "Who reviews") and post it. `REWORK_REQUIRED` goes back to step 2.
-   Send the Increment Report to the Owner and ask for the merge OK. One line is enough, in chat or on the PR; it covers that PR only, and a later change of content needs a new one. Merge only with that OK and every required check green on the head SHA. Never bypass a check.
+7. Lane A: when every required check except `lane-policy` is green on the head SHA, get the Orchestrator review (Orchestrator rules, "Who reviews") and post it. `REWORK_REQUIRED` goes back to step 2; on `BLOCKED`, stop and tell the Owner.
+   Send the Increment Report to the Owner and ask for the merge OK. One line in chat is enough; a PR comment does not count, because agents post from the Owner's account. It covers that PR only, and a later change of content needs a new one. Merge only with that OK and every required check green on the head SHA, after checking that the green `lane-policy` run comes from `lane-policy.yml`. Never bypass a check.
    Then continue with the next **ready** increment (every dependency merged on `main`, its Owner decisions recorded), starting from a fresh `main` and re-reading `docs/STATUS.md` and its brief. If none is ready, **stop** and say exactly what blocks it.
 
 ## Commands
