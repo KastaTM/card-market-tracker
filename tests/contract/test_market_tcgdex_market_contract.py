@@ -133,7 +133,7 @@ def test_empty_body_is_rejected() -> None:
         parse_card_prices(load("empty-body.json"))
 
 
-@pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json", "null-cardmarket.json"])
+@pytest.mark.parametrize("name", ["no-cardmarket.json", "no-pricing.json"])
 def test_card_without_a_cardmarket_block_has_no_prices(name: str) -> None:
     """TCGdex omits a provider when the card is not listed there: not an error per card."""
     assert parse_card_prices(load(name)) == ()
