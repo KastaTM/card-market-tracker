@@ -26,12 +26,13 @@ Covers: AC-01      Depends on: PR #60
 ```
 **Change:**
 - `.claude/skills/cmt-increment-brief/SKILL.md`: the executor prompt ends "Merge only after the Owner's OK on the PR"; a live-run bug gets its `tests/regression/` case in the same PR; a workflow-trigger change is checked against the repo's Actions policy before it merges (P02: `pull_request_target` ended in `startup_failure` on PR #52).
-- `REVIEW.md`: the last two points as checklist items.
+- `.claude/skills/cmt-phase-contract/SKILL.md` ("open a PR for the Owner to merge") and `.claude/skills/cmt-phase-review/SKILL.md` ("ask first" before posting the verdict): align both with `AGENTS.md` "Who reviews" and Executor workflow step 7. Wording only (PR #60 review, L-5; Owner 2026-12-15).
+- `REVIEW.md`: the regression-case and workflow-trigger points of the first item, as checklist items.
 - `.claude/skills/cmt-phase-report/SKILL.md`: before drafting, check every Owner action and every Lane A review comment; compute counts from the report's own tables.
 - `scripts/lane_policy.py`: through the GitHub API, read `coverage-baseline.json` and `pyproject.toml` at the PR head and at the base. Fail if `overall_percent` drops, or if `[tool.coverage]` changes without `lane:A`. The content is parsed as data and never executed; an unreadable or malformed file fails closed. This runs inside the existing required check, so no repository setting changes.
 - `TECHNICAL_DEBT.md`: close TD-012. Threat model: `lane-policy` row.
 
-**Tests:** `test_lane_policy_rejects_lower_coverage_baseline` (lower fails, equal and higher pass), `test_lane_policy_coverage_config_needs_lane_a`, `test_lane_policy_malformed_baseline_fails_closed`. Rerun the evals of both skills.
+**Tests:** `test_lane_policy_rejects_lower_coverage_baseline` (lower fails, equal and higher pass), `test_lane_policy_coverage_config_needs_lane_a`, `test_lane_policy_malformed_baseline_fails_closed`. Rerun the evals of the four skills.
 **Review:** `reviewer` + `sec`.
 **Out of scope:** new skills (PSC-02, PSC-03); workflow triggers or permissions; `AGENTS.md`.
 **Note:** a session that shares its folder with another one may be blocked from writing `.claude/`. Run this increment in a session that owns its folder; do not work around the block.
