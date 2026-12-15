@@ -72,7 +72,7 @@ class FakeGitHub:
         self.comments = comments
         self.files = {
             pull["head"]["sha"]: {**FILES, **(head or {})},
-            pull["base"]["ref"]: {**FILES, **(base or {})},
+            "refs%2Fheads%2F" + pull["base"]["ref"]: {**FILES, **(base or {})},
         }
         self.paths: list[str] = []
 
@@ -87,13 +87,16 @@ class FakeGitHub:
         if match:
             page = int(match.group(1))
             return copy.deepcopy(self.comments[(page - 1) * 100 : page * 100])
-        match = re.fullmatch(rf"/repos/{REPO}/contents/([\w.-]+)\?ref=(\w+)", path)
+        match = re.fullmatch(rf"/repos/{REPO}/contents/([\w.-]+)\?ref=([\w%]+)", path)
         if match:
             content = self.files[match.group(2)][match.group(1)]
+            if isinstance(content, Exception):
+                raise content
             if not isinstance(content, str):
                 return content
             response: dict[str, Any] = _load("contents-coverage-baseline.json")
-            # GitHub wraps the base64 text in lines.
+            # Built here, not recorded: the secret scan reads base64 text as a secret. GitHub
+            # wraps it in lines, like encodebytes.
             response["content"] = base64.encodebytes(content.encode("utf-8")).decode("ascii")
             return response
         raise AssertionError(f"unexpected API path {path}")
@@ -317,6 +320,15 @@ def test_lane_policy_malformed_baseline_fails_closed(files: dict[str, Any], side
         assert "\n" not in verdict.reason
 
 
+@pytest.mark.parametrize("side", ["head", "base"])
+@pytest.mark.parametrize("name", sorted(FILES))
+def test_lane_policy_deleted_file_fails_closed(name: str, side: str) -> None:
+    missing = urllib.error.HTTPError("https://api.github.com/x", 404, "Not Found", Message(), None)
+    verdict = _coverage_check("lane:A", **{side: {name: missing}})
+    assert not verdict.ok
+    assert f"{name} is missing" in verdict.reason
+
+
 def test_lane_policy_reports_the_review_and_the_baseline_together() -> None:
     fake = FakeGitHub(_pull("lane:A"), [], head=_baseline("1"))
     verdict = lane_policy.check(REPO, 35, fake)
@@ -326,14 +338,15 @@ def test_lane_policy_reports_the_review_and_the_baseline_together() -> None:
 
 
 def test_lane_policy_reads_the_head_commit_and_the_base_branch() -> None:
-    """The head by SHA, the same one the review must name; the base by its branch tip."""
+    """The head by SHA, the same one the review must name; the base by its full branch ref,
+    so a tag called `main` is never read instead."""
     fake = FakeGitHub(_pull("lane:C"), [])
     assert lane_policy.check(REPO, 35, fake).ok
     read = [path for path in fake.paths if "/contents/" in path]
     assert read == [
         f"/repos/{REPO}/contents/{name}?ref={ref}"
         for name in ("coverage-baseline.json", "pyproject.toml")
-        for ref in (HEAD, "main")
+        for ref in (HEAD, "refs%2Fheads%2Fmain")
     ]
 
 

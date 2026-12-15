@@ -32,6 +32,7 @@ import os
 import re
 import sys
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -173,12 +174,17 @@ def _coverage_config(text: str) -> str:
 
 def coverage_problems(repo: str, pull: Any, get_json: GetJson) -> list[str]:
     """TD-012: what the PR does to the coverage floor, against the tip of its base branch."""
-    refs = (_str(pull, "head", "sha"), _str(pull, "base", "ref"))
+    # refs/heads/: a tag with the name of the base branch must never be read instead of it.
+    refs = (_str(pull, "head", "sha"), "refs/heads/" + _str(pull, "base", "ref"))
     labels = [_str(label, "name") for label in _list(_field(pull, "labels"), "labels")]
 
     def read(name: str, parse: Callable[[str], Any]) -> tuple[Any, Any]:
         try:
             head, base = (parse(_text(repo, name, ref, get_json)) for ref in refs)
+        except urllib.error.HTTPError as exc:
+            if exc.code != http.client.NOT_FOUND:
+                raise
+            raise ResponseError(f"{name} is missing") from exc
         except (ValueError, RecursionError) as exc:  # base64, UTF-8, JSON, TOML, ResponseError
             # The class only: the message of a parser may quote the PR's own text.
             raise ResponseError(f"{name} is malformed ({type(exc).__name__})") from exc
@@ -187,10 +193,13 @@ def coverage_problems(repo: str, pull: Any, get_json: GetJson) -> list[str]:
     problems = []
     head, base = read(BASELINE_FILE, _baseline_percent)
     if head < base:
-        problems.append(f"{BASELINE_FILE} drops from {base} to {head}; it only moves up")
+        problems.append(f"{BASELINE_FILE} is {head}, below {base} on the base branch")
     head, base = read(PYPROJECT_FILE, _coverage_config)
     if head != base and "lane:A" not in labels:
-        problems.append(f"[tool.coverage] in {PYPROJECT_FILE} changes; that needs lane:A")
+        problems.append(
+            f"[tool.coverage] in {PYPROJECT_FILE} differs from the base branch;"
+            " update the branch, or use lane:A if the PR changes it"
+        )
     return problems
 
 
