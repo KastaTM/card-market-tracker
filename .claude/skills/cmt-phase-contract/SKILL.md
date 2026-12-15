@@ -47,7 +47,7 @@ Every Appendix A field is filled, every increment has a brief (Appendix E) and a
 
 - `docs/phases/PNN-name/contract.md` and `increments.md`.
 - `docs/STATUS.md`: set the phase, list the increments as `planned`, and set the next action to "Owner approves contract".
-- If the repo is reachable, commit on a `docs/` branch and open a PR for the Owner to merge. Otherwise send the files.
+- If the repo is reachable, commit on a `docs/` branch and open a PR. Merge it only after the Owner's OK for that PR, given in chat (`AGENTS.md`, Executor workflow step 7). Approving the contract is not that OK unless the Owner says so. If the repo can't be reached, send the files.
 - Send the Owner one short message: objective, number of increments, Lane A items, proposed scope changes, blockers. Ask for approval. **Do not start implementation.**
 
 ## Rework contracts

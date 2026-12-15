@@ -15,13 +15,22 @@ If only one section or one AC is asked for, collect what it needs and answer in 
 2. `git fetch`, then report against `origin/main` and record its SHA.
 3. Increments and PRs:
    ```
-   gh pr list --state merged --limit 50 --json number,title,labels,headRefOid,mergeCommit,mergedAt,url
+   gh pr list --state merged --limit 500 --json number,title,labels,headRefOid,mergeCommit,mergedAt,url
    gh pr view <N> --json body,statusCheckRollup
    ```
    A body supplies the model used, specialists, review findings, deviations and open questions. Every increment and spike in the contract appears, with `not merged` where there is no PR.
 4. Gates: the CI run on the `origin/main` SHA, read as the `cmt-gates` skill describes (the `gates-report` check-run). Test totals and coverage come from that `gates.json`.
 5. Test counts by level: `uv run pytest <dir> --collect-only -q` for each directory under `tests/`. Say the counts were collected from the local checkout, and its SHA. A level with no tests is `0` with the reason, not omitted.
 6. Changes: `git log --oneline <phase start>..origin/main`, `docs/adr/`, `docs/data-contracts/`, `docs/threat-model/`, `docs/TECHNICAL_DEBT.md`.
+
+## Check before drafting a whole report
+
+The P02 report started as `INCOMPLETE` for two things that a look at GitHub would have caught first.
+
+- **Owner actions and decisions:** list every `O-n`, `OD-nn` and condition in the contract. Confirm each with a read-only command or a link, or mark it open.
+- **Reviews:** every Lane A PR, and every spike whose AC asks for one, has an `Orchestrator review:` comment that names its merged head SHA with `ACCEPTED`.
+
+Tell the Owner about whatever is missing before you write the report: it is cheaper to fix first.
 
 ## Acceptance criteria
 
@@ -32,8 +41,9 @@ One line per AC in the contract, none skipped: `AC-xx: MET | NOT MET — evidenc
 Save to `docs/phases/PNN-name/report.md`, in English, with the Appendix B section order, ending in `READY_FOR_ORCHESTRATOR_REVIEW`.
 
 - `Proposed status` is a proposal such as `READY_FOR_ACCEPTANCE` or `INCOMPLETE (AC-xx)`. Never write `PHASE CLOSED`: only the Orchestrator declares it.
+- **Counts in prose come from the report's own tables.** Once the tables are final, recount every number the text states (increments, deviations, documents added) from their rows.
 - Do not edit `decision.md` or the phase-level fields of `STATUS.md`.
-- Ship it on its own `docs/` branch and PR. Do not merge without the Owner's OK.
+- Ship it on its own `docs/` branch and PR. Do not merge without the Owner's OK for that PR, given in chat.
 
 ## Addendum — RW-xx mode
 
