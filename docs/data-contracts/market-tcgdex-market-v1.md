@@ -6,7 +6,7 @@
 | Boundary | TCGdex REST API `pricing.cardmarket` of `GET /v2/{lang}/cards/{id}` → market ingestion (`infrastructure/sources/tcgdex/pricing.py`) → `MarketPrice` records |
 | Supersedes | none |
 | Revised | 2026-12-14, still V1 (INC-02-06 live run): `cardmarket: null` means not listed, like an absent block; accepting more is not breaking |
-| Contract tests | [`tests/contract/test_market_tcgdex_market_contract.py`](../../tests/contract/test_market_tcgdex_market_contract.py), fixtures in [`tests/fixtures/market/tcgdex-market/`](../../tests/fixtures/market/tcgdex-market/) |
+| Contract tests | [`tests/contract/test_market_tcgdex_market_contract.py`](../../tests/contract/test_market_tcgdex_market_contract.py), fixtures in [`tests/fixtures/market/tcgdex-market/`](../../tests/fixtures/market/tcgdex-market/); the live `cardmarket: null` payload in [`tests/regression/test_tcgdex_market_live_run_bugs.py`](../../tests/regression/test_tcgdex_market_live_run_bugs.py) |
 
 ## Purpose
 The first market source (OD-07, Owner 2026-12-14: option 3, TCGdex pricing now, the Cardmarket price guide later if its terms allow it). TCGdex re-serves Cardmarket's daily EUR reference prices for singles inside each card payload. This contract fixes what is read from that block and how each value becomes a typed price ([context §5.5](../context.md#55-price-types)). Source terms and the Owner's risk acceptance: [`sources/tcgdex-market.md`](../sources/tcgdex-market.md). The HTTP client, watchlist and CLI are INC-02-06; storing observations is P3.
