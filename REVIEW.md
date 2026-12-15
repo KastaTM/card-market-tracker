@@ -13,7 +13,7 @@ These rules are for the `reviewer` subagent ([`.claude/agents/reviewer.md`](.cla
 - **Scope:** every change maps to the brief. Anything else is scope creep, even when it is useful.
 - **Acceptance criteria:** each AC the increment covers has evidence: a named test, a file, or a CI step. An AC without evidence is not met.
 - **Defects:** logic errors, unhandled failure modes (context §6.7), wrong exit codes, and data handling that breaks the context rules: money as `Decimal` with a currency, UTC with a timezone, validation at the boundary, and a parse that finds zero items treated as a failure.
-- **Tests:** they would fail on a wrong implementation, they use no network, and their fixtures are small and sanitized. Name each test that is missing.
+- **Tests:** they would fail on a wrong implementation, they use no network, and their fixtures are small and sanitized. Name each test that is missing. A bug found in a live run has its fixture and its case in `tests/regression/` **in the same PR**; without them it is a defect.
 - **Security:**
   - No secrets in code, logs, output or fixtures.
   - External data treated as untrusted.
@@ -21,7 +21,8 @@ These rules are for the `reviewer` subagent ([`.claude/agents/reviewer.md`](.cla
   - Least-privilege permissions.
   - No new dependency without approval.
   - Threat model updated if the attack surface changed.
-- **Gates:** `coverage-baseline.json` only moves up. A lowered baseline, a new `omit` or `exclude` in `[tool.coverage]`, a new `# pragma: no cover`, or any change that weakens `scripts/gates.py` is a defect unless the brief asks for it.
+- **Gates:** `coverage-baseline.json` only moves up. A lowered baseline, a new `omit` or `exclude` in `[tool.coverage]`, a new `# pragma: no cover`, or any change that weakens `scripts/gates.py` is a defect unless the brief asks for it. `lane-policy` already rejects a lower baseline, and a change in `[tool.coverage]` outside `lane:A`; it does not see another coverage config file (`.coveragerc`, `setup.cfg`, `tox.ini`) or a change in `scripts/gates.py`, so look for those.
+- **Workflows:** a new or changed trigger was checked against the repo's Actions policy before the merge, and the PR says how. GitHub can block an event by policy, and then the runs end in `startup_failure` (`pull_request_target`, PR #52).
 - **Boundaries:** domain modules never import `infrastructure` or `cli`.
 - **Docs and debt:** ADRs, data contracts, `TECHNICAL_DEBT.md` and `STATUS.md` are updated where the change requires it. A deliberate shortcut needs a debt row, never a bare TODO.
 - **Evidence over claims:** when the author reports a command or gate as run, check that it really passes, and run it yourself where you can. List anything you could not verify as "not verified".

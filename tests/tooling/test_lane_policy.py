@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import http.client
 import io
@@ -49,12 +50,30 @@ def _review(
     return comment
 
 
-class FakeGitHub:
-    """Serves the recorded responses by API path, like the real `get_json`."""
+BASELINE = '{"overall_percent": 93.96}\n'
+PYPROJECT = '[project]\nname = "x"\n\n[tool.coverage.run]\nbranch = true\n'
+FILES = {"coverage-baseline.json": BASELINE, "pyproject.toml": PYPROJECT}
 
-    def __init__(self, pull: dict[str, Any], comments: list[dict[str, Any]]) -> None:
+
+class FakeGitHub:
+    """Serves the recorded responses by API path, like the real `get_json`.
+
+    `head` and `base` are the files at the PR head and on the base branch; a value that is not
+    text is served as the raw API response."""
+
+    def __init__(
+        self,
+        pull: dict[str, Any],
+        comments: list[dict[str, Any]],
+        head: dict[str, Any] | None = None,
+        base: dict[str, Any] | None = None,
+    ) -> None:
         self.pull = pull
         self.comments = comments
+        self.files = {
+            pull["head"]["sha"]: {**FILES, **(head or {})},
+            pull["base"]["ref"]: {**FILES, **(base or {})},
+        }
         self.paths: list[str] = []
 
     def __call__(self, path: str) -> Any:
@@ -68,6 +87,15 @@ class FakeGitHub:
         if match:
             page = int(match.group(1))
             return copy.deepcopy(self.comments[(page - 1) * 100 : page * 100])
+        match = re.fullmatch(rf"/repos/{REPO}/contents/([\w.-]+)\?ref=(\w+)", path)
+        if match:
+            content = self.files[match.group(2)][match.group(1)]
+            if not isinstance(content, str):
+                return content
+            response: dict[str, Any] = _load("contents-coverage-baseline.json")
+            # GitHub wraps the base64 text in lines.
+            response["content"] = base64.encodebytes(content.encode("utf-8")).decode("ascii")
+            return response
         raise AssertionError(f"unexpected API path {path}")
 
 
@@ -210,6 +238,110 @@ def test_lane_policy_reads_every_comment_page() -> None:
     verdict = lane_policy.check(REPO, 35, fake)
     assert verdict.ok, verdict.reason
     assert sum("/comments?" in path for path in fake.paths) == 2
+
+
+def _coverage_check(
+    lane: str = "lane:C", head: dict[str, Any] | None = None, base: dict[str, Any] | None = None
+) -> lane_policy.Verdict:
+    """A PR that passes the lane rule, so only the coverage rule can fail it."""
+    pull = _reviewed() if lane == "lane:A" else _pull(lane)
+    return lane_policy.check(REPO, pull["number"], FakeGitHub(pull, [_review()], head, base))
+
+
+def _baseline(value: str) -> dict[str, Any]:
+    return {"coverage-baseline.json": f'{{"overall_percent": {value}}}'}
+
+
+@pytest.mark.parametrize("lane", ["lane:A", "lane:B", "lane:C"])
+def test_lane_policy_rejects_lower_coverage_baseline(lane: str) -> None:
+    """TD-012: the baseline only moves up, in every lane."""
+    verdict = _coverage_check(lane, head=_baseline("93.95"))
+    assert not verdict.ok
+    assert "93.95" in verdict.reason and "93.96" in verdict.reason
+    assert _coverage_check(lane, head=_baseline("93.96")).ok
+    assert _coverage_check(lane, head=_baseline("95.0")).ok
+    assert _coverage_check(lane, head=_baseline("94")).ok
+
+
+@pytest.mark.parametrize(
+    "pyproject",
+    [
+        PYPROJECT + 'omit = ["*/normalization/*"]\n',
+        PYPROJECT + '\n[tool.coverage.report]\nexclude_also = ["def "]\n',
+        PYPROJECT.replace("branch = true", "branch = false"),
+        PYPROJECT.replace("branch = true", "branch = 1"),
+        PYPROJECT.split("[tool.coverage.run]")[0],
+    ],
+)
+def test_lane_policy_coverage_config_needs_lane_a(pyproject: str) -> None:
+    head = {"pyproject.toml": pyproject}
+    for lane in ("lane:B", "lane:C"):
+        verdict = _coverage_check(lane, head=head)
+        assert not verdict.ok
+        assert "[tool.coverage]" in verdict.reason and "lane:A" in verdict.reason
+    assert _coverage_check("lane:A", head=head).ok
+
+
+def test_lane_policy_other_pyproject_changes_need_no_lane_a() -> None:
+    changed = PYPROJECT.replace('name = "x"', 'name = "y"') + "\n[tool.ruff]\nline-length = 100\n"
+    assert _coverage_check("lane:C", head={"pyproject.toml": changed}).ok
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+@pytest.mark.parametrize(
+    "files",
+    [
+        _baseline("NaN"),
+        _baseline("Infinity"),
+        _baseline("true"),
+        _baseline('"99"'),
+        _baseline("101"),
+        _baseline("-1"),
+        {"coverage-baseline.json": "{}"},
+        {"coverage-baseline.json": "[93.96]"},
+        {"coverage-baseline.json": "not json"},
+        {"coverage-baseline.json": "[" * 200_000},
+        {"coverage-baseline.json": {"type": "file", "encoding": "none", "content": ""}},
+        {"coverage-baseline.json": {"type": "file", "encoding": "base64", "content": "a"}},
+        {"coverage-baseline.json": [{"name": "a directory"}]},
+        {"pyproject.toml": "not = = toml"},
+        {"pyproject.toml": "tool = 1"},
+        {"pyproject.toml": "[tool]\ncoverage = 1"},
+    ],
+)
+def test_lane_policy_malformed_baseline_fails_closed(files: dict[str, Any], side: str) -> None:
+    for lane in ("lane:A", "lane:C"):
+        verdict = _coverage_check(lane, **{side: files})
+        assert not verdict.ok
+        assert next(iter(files)) in verdict.reason
+        assert "\n" not in verdict.reason
+
+
+def test_lane_policy_reports_the_review_and_the_baseline_together() -> None:
+    fake = FakeGitHub(_pull("lane:A"), [], head=_baseline("1"))
+    verdict = lane_policy.check(REPO, 35, fake)
+    assert not verdict.ok
+    assert lane_policy.REVIEWED_LABEL in verdict.reason
+    assert "coverage-baseline.json" in verdict.reason
+
+
+def test_lane_policy_reads_the_head_commit_and_the_base_branch() -> None:
+    """The head by SHA, the same one the review must name; the base by its branch tip."""
+    fake = FakeGitHub(_pull("lane:C"), [])
+    assert lane_policy.check(REPO, 35, fake).ok
+    read = [path for path in fake.paths if "/contents/" in path]
+    assert read == [
+        f"/repos/{REPO}/contents/{name}?ref={ref}"
+        for name in ("coverage-baseline.json", "pyproject.toml")
+        for ref in (HEAD, "main")
+    ]
+
+
+def test_lane_policy_accepts_the_repo_files() -> None:
+    """The committed files have the shape the check reads."""
+    files = {name: (ROOT / name).read_text(encoding="utf-8") for name in FILES}
+    verdict = _coverage_check("lane:C", head=files, base=files)
+    assert verdict.ok, verdict.reason
 
 
 def test_lane_policy_fails_on_malformed_response() -> None:
