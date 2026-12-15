@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | PROPOSED. Approved when the Owner approves and merges the PR that adds this file. No increment starts before that. |
+| Status | APPROVED by the Owner 2026-12-15 (PR #61), with PSC-09, PSC-10 and PSC-11 |
 | Drafted | 2026-12-15 by Orchestrator |
 | Source | `docs/context.md` §12 (P3 row), §5.1, §5.5, §6.2–§6.4, §6.7, §8, §13, §15 (Q5, R2); P02 decision, retro and report; `docs/data-contracts/market-tcgdex-market-v1.md` "Open points for P3"; ADR-0007 follow-up |
-| Baseline | `main` `49d2250` plus PR #60 (who reviews and who merges) |
+| Baseline | `main` `cb31cfb` (PR #60 merged: who reviews and who merges) |
 
 ```
 PHASE CONTRACT
@@ -36,7 +36,7 @@ CMT stores its own market-price history safely: one documented snapshot strategy
 ## Dependencies
 - P02 PHASE CLOSED 2026-12-15, tag `phase-02` on `4ec6bc7` (met).
 - ADR-0002, 0003, 0004, 0005, 0006, 0007: Accepted.
-- PR #60 merged before INC-03-01 starts: it sets who reviews and who merges.
+- PR #60 (who reviews and who merges): merged 2026-12-15 as `cb31cfb` (met).
 
 ## Owner decisions
 | ID | Decision | State | Needed before |
@@ -172,4 +172,4 @@ Stop and ask the Owner, instead of escalating to another model, when:
 | OD-07 part 2, GitHub 2FA, English sealed region | Waiting on the Owner; no P03 increment needs them |
 
 ## Ready check
-Every Appendix A field is filled. The phase has 11 increments and one Owner action; each increment has a lane and a brief, and every AC maps to an increment and to a type of evidence. INC-03-01, -02 and -03 are ready once this contract is approved and PR #60 is merged.
+Every Appendix A field is filled. The phase has 11 increments and one Owner action; each increment has a lane and a brief, and every AC maps to an increment and to a type of evidence. INC-03-01, -02 and -03 are ready.

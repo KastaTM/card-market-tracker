@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 2.5 (2.4 + the Executor chains ready increments in one session, PSC-08) |
-| Date | 2026-12-12 |
+| Version | 2.6 (2.5 + delegated reviews; the Executor merges after the Owner's OK on each PR, P02 retro 1) |
+| Date | 2026-12-15 |
 | Status | Baseline. The Orchestrator proposes changes; the Owner approves them. |
 | Language | English for repo, code and docs. Conversations may be in Spanish. |
 
@@ -312,9 +312,9 @@ Design goals: **state lives in the repo, not in chats**; **small units of work**
 
 | Role | Who | Owns | Never does |
 |---|---|---|---|
-| **Owner** | You | Vision; approval of scope and roadmap changes; Lane A approvals; merges to `main` (Lane B/C merges can be delegated) | — |
+| **Owner** | You | Vision; approval of scope and roadmap changes; Lane A approvals; the merge OK on every PR; commits this file and `decision.md` | — |
 | **Orchestrator** | Claude, in the project's main chat, with read access to GitHub | This file, `ROADMAP.md`, `STATUS.md`, phase contracts, acceptance decisions; **checks the evidence itself** (diff, CI run) | Writes production code in a phase it reviews |
-| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | Implementation, tests, gates, PRs, increment status rows | Edits this file, accepted ADRs or decisions; expands scope; declares `PHASE CLOSED` |
+| **Executor** | A Claude Code session that works through a phase's increments one at a time, one PR each, continuing while the next increment is ready | Implementation, tests, gates, PRs, increment status rows; merges its PR after the Owner's OK on it | Edits this file, accepted ADRs or decisions; merges without that OK; expands scope; declares `PHASE CLOSED` |
 | **Specialists** | Claude Code subagents in `.claude/agents/` | Narrow tasks delegated by the Executor | Review their own work |
 
 **Specialist roster for the MVP (6 instead of 13).** Fewer roles means less overhead. Recurring know-how such as integrations and discovery becomes *skills*, not roles.
@@ -357,11 +357,12 @@ Orchestrator: Phase Contract + increment plan ──► Owner OK ──► STATU
     Executor: branch → implement (test-first) → hooks keep format/lint clean
               → scripts/gates → reviewer subagent → PR with lane label
     CI:       same gates script (+ optional Claude review on the PR)
-    Lane A:   Orchestrator review + Owner approval    Lane B/C: merge when green + reviewed
+    Lane A:   Orchestrator review (§13.7) + Owner approval    Lane B/C: reviewer
+    Merge:    by the Executor, when green + reviewed + Owner OK on that PR
     STATUS.md row updated · Executor posts an Increment Report (App. F), then starts the next ready increment or STOPS
   Executor:     Phase Completion Report, generated from evidence (App. B)
   Orchestrator: checks it on GitHub → ACCEPTED | REWORK_REQUIRED (RW-xx) | BLOCKED
-  ACCEPTED →    decision.md committed · tag phase-NN · retro · next contract
+  ACCEPTED →    decision.md committed by the Owner · tag phase-NN · retro · next contract
 ```
 
 **Retro (5 bullets maximum) at every phase close:** what should change in skills, hooks, `AGENTS.md` or this file. The process improves itself phase by phase.
@@ -394,7 +395,7 @@ Rules that matter live in hooks or CI. `AGENTS.md` explains them but does not en
 
 1. **`reviewer` subagent:** fresh context, read-only tools. It reviews the diff against the contract, `REVIEW.md` and `CODING_STANDARDS.md`, never the author's reasoning.
 2. **Review on GitHub (optional, watch the cost):** Claude's GitHub Code Review or the `anthropics/claude-code-action` workflow, reading `CLAUDE.md` (→ `AGENTS.md`) + `REVIEW.md`. Enable it for Lane A first.
-3. **Orchestrator:** checks the evidence (diff, CI run, AC evidence) for Lane A and at phase close.
+3. **Orchestrator review:** checks the evidence (diff, CI run, AC evidence) for Lane A and at phase close. A fresh-context, read-only subagent that neither wrote nor directed the work does it with `cmt-phase-review`; the session that started it posts the verdict unchanged. A separate Orchestrator session may do it instead. Every verdict is posted from the Owner's account, so `lane-policy` proves that a review of the current head was recorded, not who did it. The Owner accepted this limit on 2026-12-15.
 
 For AC-critical logic (normalization, matching, anomaly detection, alert dedup), tests are written or reviewed by `qa`, not by the author.
 
