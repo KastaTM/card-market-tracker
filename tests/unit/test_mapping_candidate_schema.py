@@ -36,6 +36,7 @@ SEEN = datetime(2026, 12, 8, 10, 30, 0, 123456, tzinfo=UTC)
 LATER = SEEN + timedelta(days=1)
 STAMP = "2026-12-08T00:00:00.000000Z"
 QUEUE_TABLES = {"external_id_mapping", "candidate_product"}
+OBSERVATION_TABLES = {"market_series", "market_snapshot"}
 
 
 @pytest.fixture
@@ -213,7 +214,8 @@ def test_database_rejects_invalid_mapping(
 
 def test_external_ids_not_domain_identity(engine: Engine) -> None:
     inspector = inspect(engine)
-    catalog = set(inspector.get_table_names()) - QUEUE_TABLES - {"alembic_version"}
+    tables = set(inspector.get_table_names())
+    catalog = tables - QUEUE_TABLES - OBSERVATION_TABLES - {"alembic_version"}
     assert {"game", "card_set", "product"} <= catalog
     for table in sorted(catalog):
         keys = set(inspector.get_pk_constraint(table)["constrained_columns"])
@@ -234,6 +236,13 @@ def test_external_ids_not_domain_identity(engine: Engine) -> None:
         for foreign_key in inspector.get_foreign_keys(table):
             assert foreign_key["referred_table"] in {"card_set", "product"}, table
             assert foreign_key["referred_columns"] == ["id"], table
+    # Observations may name a candidate (ADR-0003), by its surrogate ID only.
+    for table in sorted(OBSERVATION_TABLES):
+        assert not any("external" in c["name"] for c in inspector.get_columns(table)), table
+        for foreign_key in inspector.get_foreign_keys(table):
+            if foreign_key["referred_table"] in QUEUE_TABLES:
+                assert foreign_key["referred_table"] == "candidate_product", table
+                assert foreign_key["referred_columns"] == ["id"], table
 
 
 # -- candidate queue ---------------------------------------------------------------------

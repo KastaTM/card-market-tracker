@@ -1,4 +1,4 @@
-"""SQLAlchemy unit of work for the catalog: one session, one transaction."""
+"""SQLAlchemy unit of work for catalog and observations: one session, one transaction."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from card_market_tracker.catalog.repositories import CatalogRepositories, UnitOfWork
+from card_market_tracker.catalog.repositories import UnitOfWork
 from card_market_tracker.infrastructure.db.engine import IMMEDIATE
+from card_market_tracker.infrastructure.db.observations import SqlObservationRepository
 from card_market_tracker.infrastructure.db.repositories import (
     SqlCandidateProductRepository,
     SqlCardSetRepository,
@@ -20,16 +21,18 @@ from card_market_tracker.infrastructure.db.repositories import (
     SqlUnitStateRepository,
 )
 from card_market_tracker.infrastructure.db.write_lock import write_lock
+from card_market_tracker.observations.store import MarketRepositories, MarketUnitOfWork
 
 
-def sql_repositories(session: Session) -> CatalogRepositories:
-    return CatalogRepositories(
+def sql_repositories(session: Session) -> MarketRepositories:
+    return MarketRepositories(
         games=SqlGameRepository(session),
         sets=SqlCardSetRepository(session),
         products=SqlProductRepository(session),
         mappings=SqlExternalIdMappingRepository(session),
         candidates=SqlCandidateProductRepository(session),
         unit_state=SqlUnitStateRepository(session),
+        observations=SqlObservationRepository(session),
     )
 
 
@@ -38,7 +41,7 @@ class SqlUnitOfWork:
         self._engine = engine
 
     @contextmanager
-    def transaction(self) -> Iterator[CatalogRepositories]:
+    def transaction(self) -> Iterator[MarketRepositories]:
         """Commit when the block ends, roll back if it raises.
 
         `BEGIN IMMEDIATE`: matching reads before it writes, so the transaction
@@ -54,5 +57,6 @@ class SqlUnitOfWork:
 
 if TYPE_CHECKING:
 
-    def _implements_protocol(engine: Engine) -> UnitOfWork:
-        return SqlUnitOfWork(engine)
+    def _implements_protocols(engine: Engine) -> None:
+        _catalog: UnitOfWork = SqlUnitOfWork(engine)
+        _market: MarketUnitOfWork = SqlUnitOfWork(engine)
