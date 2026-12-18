@@ -150,9 +150,7 @@ class ObservationRepository(Protocol):
         owner is a `ValueError`; a known one without prices gives an empty list."""
         ...
 
-    def append(
-        self, observation: MarketObservation, verdict: AnomalyVerdict = NOT_CHECKED
-    ) -> StoreOutcome:
+    def append(self, observation: MarketObservation, verdict: AnomalyVerdict) -> StoreOutcome:
         """Store the value unless its logical series already holds that day.
 
         The comparison ignores the language scope: a language-specific price is compared

@@ -44,7 +44,7 @@ Each non-null, non-zero value becomes one `MarketPrice`:
 - **A wrong catalog mapping**, with a valid payload:
   - the printing's first product is not a single: the card fails as `INVALID_PAYLOAD`, on every run until the mapping is corrected;
   - another of its products is not the same card in another language: not a failure. The price is stored once, that product does not see it, and the printing is counted in `sibling_mismatches` with a WARNING.
-- **Absurd values**: below the storable bound, a positive, finite price is never rejected for its size (e.g. `9999999.99`). Flagging it `ANOMALOUS_INPUT` is P3 ([context §6.3](../context.md#63-data-quality-and-price-confidence)); this contract only keeps it exact.
+- **Absurd values**: below the storable bound, a positive, finite price is never rejected for its size (e.g. `9999999.99`). This contract keeps it exact; before it is stored it is compared with the recent history of its series, and an outlier is stored flagged `ANOMALOUS_INPUT` ([ADR-0008](../adr/0008-observation-storage.md) §7, [context §6.3](../context.md#63-data-quality-and-price-confidence)).
 - **Pagination**: none; one request per card.
 - **Stock semantics**: none in this block (reference prices, not listings).
 
@@ -59,7 +59,7 @@ Each non-null, non-zero value becomes one `MarketPrice`:
 The four points this contract left open for P3 are settled:
 - **Snapshot key:** one value per series and UTC day of `updated`. A series is the product or candidate (which fixes the printing), the source, the price type and `window_days`. Within a day the stored value stays: the same amount is counted `unchanged`, another one `conflicting` with a WARNING. Neither is a failure. A conflict can happen with one fetch a day, when today's fetch reads a block that was stamped later on a day already stored.
 - **Language-agnostic prices:** `language_agnostic` is stored on the series. The price has one row, so it is never counted twice and never reads as language-specific.
-- **Candidate history:** prices of an unresolved printing are stored against its candidate. When the candidate is `LINKED`, its history is read as the product's, with no data moved. A printing that was linked and stops resolving goes to a new `OPEN` candidate with its new prices; the product keeps its earlier days, and reads the rest when that candidate links.
+- **Candidate history:** prices of an unresolved printing are stored against its candidate. When the candidate is `LINKED`, its history is read as the product's, with no data moved. A printing that was linked and stops resolving goes to a new `OPEN` candidate with its new prices; the product keeps its earlier days, and reads the rest when that candidate links. The run that creates that candidate logs `market.printing.unlinked` at WARNING. The exception: a printing linked without ever being a candidate, whose catalog mapping is gone as well, leaves no trace and is not reported.
 - **Money:** stored in minor units through `Money`, exactly.
 
 One card is one transaction: if any of its prices fails, nothing of the card is stored, its candidate changes included.

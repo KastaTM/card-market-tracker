@@ -11,8 +11,8 @@ price at all is `EMPTY_RESULT`, INC-02-06). The `tcgplayer` block (USD) is ignor
 explicit `pricing: null` is a schema change; `cardmarket: null` (seen live) means not
 listed, like an absent block. `updated` is TCGdex's timestamp for the block (it differs
 by seconds between the `en` and `es` payloads of one card), not a verified Cardmarket
-refresh time; INC-02-06 adds the fetch time. Size is never judged here: flagging an
-absurd price `ANOMALOUS_INPUT` is P3 (context §6.3).
+refresh time; INC-02-06 adds the fetch time. Size is never judged here: an absurd price
+is flagged `ANOMALOUS_INPUT` before it is stored (`observations/anomaly.py`).
 """
 
 from __future__ import annotations
@@ -43,8 +43,8 @@ _ISO_4217 = re.compile(r"[A-Z]{3}")
 # foil printing (usually reverse holo). Resolved to catalog variants in INC-02-06.
 Printing = Literal["base", "foil"]
 CENT = Decimal("0.01")
-# Storable bound, not a plausibility check: P3 stores minor units in a SQLite INTEGER
-# (int64, about 9.2e18 cents). Judging an absurd price stays P3 (`ANOMALOUS_INPUT`).
+# Storable bound, not a plausibility check: the store keeps minor units in a SQLite INTEGER
+# (int64, about 9.2e18 cents). Judging an absurd price is `observations/anomaly.py`.
 MAX_PRICE = Decimal(10) ** 16
 
 

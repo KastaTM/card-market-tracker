@@ -8,14 +8,16 @@ Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. 
 | INC-03-02 — ADR-0008 snapshots, retention and anomaly rule | A | merged | [#63](https://github.com/KastaTM/card-market-tracker/pull/63) | OD-11 decided 2026-12-18; opened TD-021 |
 | INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | merged | [#64](https://github.com/KastaTM/card-market-tracker/pull/64) | OD-12, OD-13 decided 2026-12-18; closed TD-016 |
 | INC-03-04 — Observation store | A | merged | [#65](https://github.com/KastaTM/card-market-tracker/pull/65) | Closed TD-008 |
-| INC-03-05 — Persist market observations | A | in review | [#66](https://github.com/KastaTM/card-market-tracker/pull/66) | Live run of `me04` in the PR |
-| INC-03-06 — `ANOMALOUS_INPUT` check | B | planned | | After INC-03-05 |
+| INC-03-05 — Persist market observations | A | merged | [#66](https://github.com/KastaTM/card-market-tracker/pull/66) | Live run of `me04` in the PR |
+| INC-03-06 — `ANOMALOUS_INPUT` check | B | in review | [#67](https://github.com/KastaTM/card-market-tracker/pull/67) | With the scope change below |
 | INC-03-07 — Historical queries and `cmt history` | B | planned | | After INC-03-06 |
 | INC-03-08 — Backups: create, verify, rotate, schedule, restore | A | planned | | After INC-03-03, INC-03-04, OD-13 |
 | INC-03-09 — Host blocking and market schedule | A | planned | | After INC-03-03, INC-03-06, OD-13 |
 | INC-03-10 — Pi deployment package | A | planned | | After INC-03-08 |
 | INC-03-11 — PC service: scripts, log file, runbook | A | planned | | After INC-03-07, INC-03-08, INC-03-09 |
 | O-1 — Owner: install on the PC, 3 days of snapshots, restore drill | Owner | planned | | After INC-03-11 |
+
+Scope changes approved by the Owner (2026-12-18, in chat): INC-03-06 also logs a WARNING when a printing that had prices on a product stops resolving; the live run of INC-03-09 also reports how many cards carry prices of a day earlier than the fetch day, before the schedule is enabled.
 
 P02 increments and evidence: docs/phases/P02-ingestion/report.md (incl. both addenda) and decision.md. P01: docs/phases/P01-catalog/. P00: docs/phases/P00-foundation/.
 

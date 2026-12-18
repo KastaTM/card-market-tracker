@@ -3,7 +3,8 @@
 `cmt market fetch --source tcgdex-market` reads each card of a set once (prices are
 the same in every language, so one language is enough), validates the pricing block
 (`market-tcgdex-market-v1`), maps each priced printing to canonical products and stores
-its prices as daily snapshots (ADR-0008), in one transaction per card.
+its prices as daily snapshots (ADR-0008), in one transaction per card. Each price is
+checked against its recent history first; an anomalous one is stored with its flag.
 
 Mapping (Owner decisions, 2026-12-14):
 - **Identity:** the price comes inside the TCGdex card, so it reuses the TCGdex
@@ -29,10 +30,11 @@ import logging
 from collections import Counter as Tally
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 from card_market_tracker.catalog.enums import CandidateReason, CandidateStatus, EntityType
+from card_market_tracker.catalog.money import Money
 from card_market_tracker.catalog.repositories import CatalogRepositories
 from card_market_tracker.infrastructure.http import SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
@@ -62,6 +64,7 @@ from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
     parse_card_prices,
 )
 from card_market_tracker.normalization.catalog_service import CatalogService
+from card_market_tracker.observations.anomaly import LOOKBACK_DAYS, check_anomaly
 from card_market_tracker.observations.market import MarketObservation
 from card_market_tracker.observations.store import (
     MarketRepositories,
@@ -69,6 +72,7 @@ from card_market_tracker.observations.store import (
     NotASingleError,
     SeriesKey,
     SeriesMismatchError,
+    SeriesOwner,
     StoreOutcome,
 )
 
@@ -95,13 +99,25 @@ class MarketCounts:
     stored: int = 0  # prices written as a new day of their series
     unchanged: int = 0  # that day already held the same amount
     conflicting: int = 0  # that day held another amount, which stays
+    flagged: int = 0  # stored prices flagged `ANOMALOUS_INPUT` (ADR-0008 §7)
+    lasting_moves: int = 0  # stored prices accepted as a lasting move
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+@dataclass
+class _CardChanges:
+    """What one card adds to the counts, and the warnings about what it stored. Applied only
+    after its transaction commits, so a rolled-back card leaves neither."""
+
+    tally: Tally[str]
+    warnings: list[tuple[str, dict[str, object]]]
+
+
 KNOWN_FLAGS = frozenset({"normal", "holo", "reverse"})
+FLAGS_OF: dict[Printing, tuple[str, ...]] = {"base": ("normal", "holo"), "foil": ("reverse",)}
 
 
 def resolve_flag(card: Card, printing: Printing) -> str | CandidateReason:
@@ -216,12 +232,12 @@ class TcgdexMarketAdapter:
                 set_id=set_id,
             )
         printings = sorted({price.printing for price in prices})
-        tally: Tally[str] = Tally()
+        changes = _CardChanges(Tally(), [])
         try:
             with self._uow.transaction() as repos:
                 for printing in printings:
                     group = [price for price in prices if price.printing == printing]
-                    tally += self._apply(repos, card, set_id, printing, group, fetched_at)
+                    self._apply(repos, changes, card, set_id, printing, group, fetched_at)
         # Caught outside the transaction, so the whole card is already rolled back.
         except SeriesMismatchError as error:  # ADR-0010 §8.4
             raise CatalogImportError(
@@ -231,8 +247,7 @@ class TcgdexMarketAdapter:
             raise CatalogImportError(
                 ErrorCategory.INVALID_PAYLOAD, f"card {card.id!r}: {error}", set_id=set_id
             ) from error
-        # Counted after commit, so a rolled-back card adds nothing.
-        counts = self.counts
+        tally, counts = changes.tally, self.counts
         counts.cards += 1
         counts.priced_cards += 1
         counts.prices += len(prices)
@@ -243,17 +258,22 @@ class TcgdexMarketAdapter:
             catalog_counter("observations_created_total").inc(
                 tally[StoreOutcome.STORED], source=MARKET_SOURCE
             )
+        if tally["flagged"]:
+            catalog_counter("anomalies_flagged_total").inc(tally["flagged"], source=MARKET_SOURCE)
+        for event, extra in changes.warnings:
+            log.warning(event, extra=extra)
 
     def _apply(
         self,
         repos: MarketRepositories,
+        changes: _CardChanges,
         card: Card,
         set_id: str,
         printing: Printing,
         prices: list[MarketPrice],
         fetched_at: datetime,
-    ) -> Tally[str]:
-        """Resolve one printing and store its prices; returns what to add to the counts."""
+    ) -> None:
+        """Resolve one printing and store its prices, noting the outcome in `changes`."""
         external_id = f"card:{card.id}:{printing}"
         latest = repos.candidates.find_latest(MARKET_SOURCE, external_id)
         if latest is not None and latest.status is CandidateStatus.REJECTED:
@@ -265,7 +285,8 @@ class TcgdexMarketAdapter:
                 reason=latest.reason,
                 ingestion_record=latest.record,
             )
-            return Tally(rejected=1)
+            changes.tally["rejected"] += 1
+            return
         flag = resolve_flag(card, printing)
         products = [] if isinstance(flag, CandidateReason) else self._products(repos, card, flag)
         if products:
@@ -276,17 +297,23 @@ class TcgdexMarketAdapter:
             )
             keys = {price: _key(price) for price in prices}
             anchors = repos.observations.anchors(products, keys.values(), record=external_id)
-            tally: Tally[str] = Tally(linked=1)
+            changes.tally["linked"] += 1
             if anchors.mismatched:
-                tally["sibling_mismatches"] += 1
-            return tally + _store(
+                changes.tally["sibling_mismatches"] += 1
+            _store(
                 repos,
+                changes,
                 [
                     _observation(price, fetched_at, product_id=anchors.by_key[key])
                     for price, key in keys.items()
                 ],
             )
+            return
         reason = flag if isinstance(flag, CandidateReason) else self._why_unmatched(repos, set_id)
+        # No OPEN candidate yet: this run creates one, so the warning comes once.
+        if latest is None or latest.status is CandidateStatus.LINKED:
+            linked = None if latest is None else latest.linked_product_id
+            self._note_if_unlinked(repos, changes, card, printing, prices, reason, linked)
         record: dict[str, Any] = {
             "card_id": card.id,
             "set_id": set_id,
@@ -302,10 +329,43 @@ class TcgdexMarketAdapter:
             reason=reason,
             ingestion_record=record,
         )
-        return Tally(candidates=1) + _store(
+        changes.tally["candidates"] += 1
+        _store(
             repos,
+            changes,
             [_observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices],
         )
+
+    def _note_if_unlinked(
+        self,
+        repos: MarketRepositories,
+        changes: _CardChanges,
+        card: Card,
+        printing: Printing,
+        prices: list[MarketPrice],
+        reason: CandidateReason,
+        linked_product: int | None,
+    ) -> None:
+        """Warn when an unresolved printing has prices on a product (Owner, 2026-12-18).
+
+        The product is the one its last candidate was linked to, or one the catalog maps
+        for a flag this printing can have. A printing linked without a candidate whose
+        mapping is gone as well leaves no trace to find, so it is not reported."""
+        products = [] if linked_product is None else [linked_product]
+        for flag in FLAGS_OF[printing]:
+            products += self._products(repos, card, flag)
+        day = prices[0].observed_at.date()
+        for product in dict.fromkeys(products):
+            owner = SeriesOwner(product_id=product)
+            if any(repos.observations.history(owner, _key(p), date.min, day) for p in prices):
+                note: dict[str, object] = {
+                    "source": MARKET_SOURCE,
+                    "record": f"card:{card.id}:{printing}",
+                    "reason": reason,
+                    "product_id": product,
+                }
+                changes.warnings.append(("market.printing.unlinked", note))
+                return
 
     @staticmethod
     def _products(repos: CatalogRepositories, card: Card, flag: str) -> list[int]:
@@ -330,9 +390,43 @@ def _key(price: MarketPrice) -> SeriesKey:
     return SeriesKey(MARKET_SOURCE, price.price_type, price.window_days)
 
 
-def _store(repos: MarketRepositories, observations: list[MarketObservation]) -> Tally[str]:
-    """The only place that writes a price, for products and candidates alike."""
-    return Tally(repos.observations.append(observation) for observation in observations)
+def _store(
+    repos: MarketRepositories, changes: _CardChanges, observations: list[MarketObservation]
+) -> None:
+    """Check and store each price: the only place that writes one, for products and
+    candidates alike. A verdict is counted only if its price was stored, so a rerun does
+    not count it again."""
+    for observation in observations:
+        day = observation.observed_at.date()
+        owner = SeriesOwner(
+            product_id=observation.product_id, candidate_id=observation.candidate_id
+        )
+        key = SeriesKey(observation.source, observation.price_type, observation.window_days)
+        history = repos.observations.history(
+            owner, key, day - timedelta(days=LOOKBACK_DAYS), day - timedelta(days=1)
+        )
+        money = Money(observation.amount, observation.currency)
+        verdict = check_anomaly(money, day, history)
+        outcome = repos.observations.append(observation, verdict)
+        changes.tally[outcome] += 1
+        if outcome is not StoreOutcome.STORED:
+            continue
+        if verdict.reason is not None:
+            changes.tally["flagged"] += 1
+        elif verdict.lasting_move:
+            changes.tally["lasting_moves"] += 1
+            # The rule cannot tell a real move from a source error that lasts (ADR-0008 §7).
+            note: dict[str, object] = {
+                "source": key.source,
+                "product_id": owner.product_id,
+                "candidate_id": owner.candidate_id,
+                "price_type": key.price_type,
+                "window_days": key.window_days,
+                "day": day.isoformat(),
+                "amount_minor": money.to_minor_units(),
+                "reference_minor": verdict.reference_minor,
+            }
+            changes.warnings.append(("observation.lasting_move", note))
 
 
 def _observation(
