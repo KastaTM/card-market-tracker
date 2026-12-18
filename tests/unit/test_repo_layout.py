@@ -224,6 +224,30 @@ P3_ADR_POINTS = {
         "option C",
         "backup",
     ),
+    "0009-catalog-attribute-updates.md": (
+        "ADR-0003",
+        "ADR-0004",
+        "updated_at",
+        "rarity",
+        "release date",
+        "MSRP",
+        "first language",
+        "never clears",
+    ),
+    "0010-runtime-amendments.md": (
+        "ADR-0005",
+        "ADR-0006",
+        "host",
+        "Retry-After",
+        "once a day",
+        "catch-up",
+        "--set",
+        "resume",
+        "backup",
+        "curated-sealed",
+        "next_allowed_at",
+        "without a table rebuild",
+    ),
 }
 
 

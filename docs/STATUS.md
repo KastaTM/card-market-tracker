@@ -5,8 +5,8 @@ Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. 
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
 | INC-03-01 — Process fixes and coverage-baseline check | A | merged | [#62](https://github.com/KastaTM/card-market-tracker/pull/62) | Closed TD-012, opened TD-020 |
-| INC-03-02 — ADR-0008 snapshots, retention and anomaly rule | A | in review | [#63](https://github.com/KastaTM/card-market-tracker/pull/63) | OD-11; opens TD-021 |
-| INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | planned | | OD-12, OD-13 |
+| INC-03-02 — ADR-0008 snapshots, retention and anomaly rule | A | merged | [#63](https://github.com/KastaTM/card-market-tracker/pull/63) | OD-11 decided 2026-12-18; opened TD-021 |
+| INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | in review | [#64](https://github.com/KastaTM/card-market-tracker/pull/64) | OD-12, OD-13; closes TD-016 |
 | INC-03-04 — Observation store | A | planned | | After INC-03-02, OD-11 |
 | INC-03-05 — Persist market observations | A | planned | | After INC-03-04 |
 | INC-03-06 — `ANOMALOUS_INPUT` check | B | planned | | After INC-03-05 |
