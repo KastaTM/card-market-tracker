@@ -28,7 +28,6 @@ from card_market_tracker.infrastructure.db.models import (
 from card_market_tracker.observations.market import MarketObservation
 from card_market_tracker.observations.prices import VatBasis
 from card_market_tracker.observations.store import (
-    NOT_CHECKED,
     Anchors,
     AnomalyReason,
     AnomalyVerdict,
@@ -94,9 +93,7 @@ class SqlObservationRepository:
     ) -> list[StoredObservation]:
         return self._values(self._stored_series(owner, key), key, first_day, last_day)
 
-    def append(
-        self, observation: MarketObservation, verdict: AnomalyVerdict = NOT_CHECKED
-    ) -> StoreOutcome:
+    def append(self, observation: MarketObservation, verdict: AnomalyVerdict) -> StoreOutcome:
         owner = SeriesOwner(
             product_id=observation.product_id, candidate_id=observation.candidate_id
         )

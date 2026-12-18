@@ -1,6 +1,6 @@
-"""P02 AC-10 and P03 AC-05: `cmt market fetch --source tcgdex-market` over a mock transport.
+"""P02 AC-10, P03 AC-05 and AC-06: `cmt market fetch --source tcgdex-market` over a mock transport.
 
-Written from the contracts (`market-tcgdex-market-v1`, ADR-0008 §2 to §6, ADR-0010 §8.4)
+Written from the contracts (`market-tcgdex-market-v1`, ADR-0008 §2 to §7, ADR-0010 §8.4)
 and the Owner's mapping decisions of 2026-12-14, not from the adapter. No network: the
 `fake` fixture serves set me06; the pricing block is grafted from
 `tests/fixtures/market/tcgdex-market/`. Stored prices are read back through the
@@ -35,6 +35,9 @@ from card_market_tracker.infrastructure.sources.tcgdex.market import TcgdexMarke
 from card_market_tracker.observations.market import MarketObservation
 from card_market_tracker.observations.prices import PriceType, VatBasis
 from card_market_tracker.observations.store import (
+    NOT_CHECKED,
+    AnomalyReason,
+    AnomalyVerdict,
     SeriesKey,
     SeriesOwner,
     StoredObservation,
@@ -1041,3 +1044,332 @@ def test_observations_created_total_counts_only_stored_rows(
     assert outcomes(adapters) == (1 + 12, 10, 1)
     assert metric("observations_created_total") == before + 23 + 13
     assert sum(owners(data_dir).values()) == 23 + 13
+
+
+# -- the anomaly check (P03 AC-06, ADR-0008 §7) ----------------------------------------------
+
+FIRST_DAY = date(2026, 11, 20)
+BELOW_80 = AnomalyVerdict(reason=AnomalyReason.BELOW_REFERENCE, reference_minor=8000)
+WITH_PROMO = {**BOTH_PRINTINGS, "wPromo": True}  # an extra printing: both are AMBIGUOUS
+
+
+def fetch_days(
+    fake: FakeTcgdex,
+    *trends: float,
+    start: date = FIRST_DAY,
+    variants: dict[str, bool] = BOTH_PRINTINGS,
+    **prices: float | None,
+) -> date:
+    """One successful fetch of me06-001 per day, with each day's trend price and the other
+    prices constant. The next day is returned. Only the prices passed here are high enough
+    to be flagged: the fixture's other ones stay under the floor."""
+    for offset, trend in enumerate(trends):
+        updated = f"{start + timedelta(days=offset)}T12:30:00.000Z"
+        price_card(fake, variants=variants, pricing=block(updated, trend=trend, **prices))
+        assert cli.main(FETCH) == cli.EXIT_OK
+    return start + timedelta(days=len(trends))
+
+
+def trend_rows(
+    data: Path, *, product: int | None = None, candidate: int | None = None
+) -> list[tuple[str, AnomalyVerdict]]:
+    """The stored trend prices, oldest first, each with its verdict."""
+    owner = SeriesOwner(product_id=product, candidate_id=candidate)
+    return [(str(r.money.amount), r.verdict) for r in history(data, owner).get(TREND, [])]
+
+
+def checks(adapters: list[TcgdexMarketAdapter]) -> tuple[int, int, int]:
+    """Stored, flagged and lasting moves of the last run."""
+    counts = adapters[-1].counts
+    return counts.stored, counts.flagged, counts.lasting_moves
+
+
+def warnings(caplog: pytest.LogCaptureFixture, name: str) -> list[dict[str, Any]]:
+    """The JSON lines of an event, which is always a WARNING."""
+    records = [r for r in caplog.records if r.getMessage() == name]
+    assert all(r.levelno == logging.WARNING for r in records)
+    return [json.loads(JsonFormatter().format(r)) for r in records]
+
+
+def unlinked(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    lines = warnings(caplog, "market.printing.unlinked")
+    return sorted((line["record"], line["reason"]) for line in lines)
+
+
+def test_absurd_price_is_flagged_and_stored(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 80, 80, 80)
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+    capsys.readouterr()
+    flagged = metric("anomalies_flagged_total")
+    created = metric("observations_created_total")
+    day = fetch_days(fake, 0.80, start=day)  # the run succeeds
+    (completed,) = events(caplog, "collector.run.completed")
+    summary = json.loads(capsys.readouterr().out)
+    for counts in (completed["counts"], summary):  # stored like any other price
+        assert (counts["stored"], counts["flagged"], counts["lasting_moves"]) == (12, 1, 0)
+    assert metric("anomalies_flagged_total") == flagged + 1
+    assert metric("observations_created_total") == created + 12
+    assert events(caplog, "observation.lasting_move") == []
+
+    en, es = product(data_dir, "en"), product(data_dir, "es")
+    stored = [*[("80.00", NOT_CHECKED)] * 3, ("0.80", BELOW_80)]
+    for single in (en, es):
+        assert trend_rows(data_dir, product=single) == stored
+    # A normal price is stored with its own reference, not the trend's.
+    low = history(data_dir, SeriesOwner(product_id=en))[LOW][-1]
+    assert low.verdict == AnomalyVerdict(reference_minor=2)
+    ((rows,),) = sql(
+        data_dir, "SELECT count(*) FROM market_snapshot WHERE anomaly_reason IS NOT NULL"
+    )
+    assert rows == 1
+
+    # The next normal price is compared with the same reference: the flagged one is not in it.
+    fetch_days(fake, 81, start=day)
+    assert trend_rows(data_dir, product=en)[-1] == ("81.00", AnomalyVerdict(reference_minor=8000))
+    assert metric("anomalies_flagged_total") == flagged + 1
+
+
+def test_a_rerun_does_not_count_a_flagged_price_again(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 80, 80, 80)
+    fetch_days(fake, 0.80, start=day)
+    assert checks(adapters) == (12, 1, 0)
+    stored, flagged = dump(data_dir), metric("anomalies_flagged_total")
+    fetch_days(fake, 0.80, start=day)
+    assert (checks(adapters), outcomes(adapters)) == ((0, 0, 0), (0, 12, 0))
+    fetch_days(fake, 0.70, start=day)  # absurd too, but that day already has its price
+    assert (checks(adapters), outcomes(adapters)) == ((0, 0, 0), (0, 11, 1))
+    assert dump(data_dir) == stored
+    assert metric("anomalies_flagged_total") == flagged
+
+
+def test_a_candidates_prices_are_checked(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    flagged = metric("anomalies_flagged_total")
+    day = fetch_days(fake, 80, 80, 80)  # no catalog: the prices name a candidate
+    fetch_days(fake, 0.80, start=day)
+    assert checks(adapters) == (12, 1, 0)
+    assert metric("anomalies_flagged_total") == flagged + 1
+    base, foil = (candidate_id(data_dir, f"card:me06-001:{name}") for name in ("base", "foil"))
+    assert trend_rows(data_dir, candidate=base)[-1] == ("0.80", BELOW_80)
+    # The foil printing has its own history, with no value to flag.
+    assert trend_rows(data_dir, candidate=foil)[-1] == ("0.43", AnomalyVerdict(reference_minor=43))
+
+
+def test_first_price_after_a_link_is_checked_against_the_candidates_history(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    day = fetch_days(fake, 80, 80, 80)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    fetch_days(fake, 0.80, start=day)
+    assert adapters[-1].counts.linked == 2 and checks(adapters) == (12, 1, 0)
+    en = product(data_dir, "en")
+    assert owners(data_dir)[(en, None)] == 6  # the product's own series holds one day only
+    assert trend_rows(data_dir, product=en)[-1] == ("0.80", BELOW_80)
+
+
+def test_a_rejected_candidates_price_is_not_counted(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    day = fetch_days(fake, 80, 80, 80)
+    sql(data_dir, "UPDATE candidate_product SET status = 'REJECTED' WHERE source = 'tcgdex-market'")
+    stored, flagged = dump(data_dir), metric("anomalies_flagged_total")
+    fetch_days(fake, 0.80, start=day)
+    assert checks(adapters) == (0, 0, 0)
+    assert (dump(data_dir), metric("anomalies_flagged_total")) == (stored, flagged)
+
+
+@pytest.mark.parametrize(("oldest", "checked"), [(30, True), (31, False)])
+def test_the_check_reads_the_thirty_days_before_the_price(
+    data_dir: Path, fake: FakeTcgdex, oldest: int, checked: bool
+) -> None:
+    """Three prices, the first of them `oldest` days before the absurd one."""
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    fetch_days(fake, 80, 80, 80, start=FIRST_DAY - timedelta(days=oldest))
+    fetch_days(fake, 0.80)
+    verdict = BELOW_80 if checked else NOT_CHECKED
+    assert trend_rows(data_dir, product=product(data_dir, "en"))[-1] == ("0.80", verdict)
+
+
+def test_a_lasting_move_is_stored_counted_and_logged(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    adapters: list[TcgdexMarketAdapter],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Example 4 of ADR-0008 §7."""
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 3, 3, 3)
+    flagged = metric("anomalies_flagged_total")
+    caplog.clear()
+    for trend, expected_checks in ((15, (12, 1, 0)), (14.5, (12, 1, 0))):
+        day = fetch_days(fake, trend, start=day)
+        assert checks(adapters) == expected_checks
+    assert warnings(caplog, "observation.lasting_move") == []
+    move_day = day
+    day = fetch_days(fake, 15.2, start=move_day)
+    assert checks(adapters) == (12, 0, 1)
+    assert len(warnings(caplog, "observation.lasting_move")) == 1
+    fetch_days(fake, 15.2, start=move_day)  # a rerun stores nothing, so it adds nothing
+    assert checks(adapters) == (0, 0, 0)
+    fetch_days(fake, 15.4, start=day)
+    assert checks(adapters) == (12, 0, 0)
+    assert len(warnings(caplog, "observation.lasting_move")) == 1
+    assert metric("anomalies_flagged_total") == flagged + 2
+
+    above = AnomalyVerdict(reason=AnomalyReason.ABOVE_REFERENCE, reference_minor=300)
+    assert trend_rows(data_dir, product=product(data_dir, "en"))[3:] == [
+        ("15.00", above),
+        ("14.50", above),
+        ("15.20", AnomalyVerdict(reference_minor=300, lasting_move=True)),
+        ("15.40", AnomalyVerdict(reference_minor=1500)),
+    ]
+
+
+def test_a_rolled_back_card_counts_and_logs_no_anomaly(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    adapters: list[TcgdexMarketAdapter],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its base printing has a lasting move and a flagged price, then its foil one fails."""
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 3, 3, 3, 15, 15, avg=80)
+    foil = product(data_dir, "en", flag="reverse")
+    break_series(data_dir, "vat = 'INCLUDED'", f"product_id = {foil}")
+    stored, flagged = dump(data_dir), metric("anomalies_flagged_total")
+    pricing = block(f"{day}T12:30:00.000Z", trend=15, avg=0.8)
+    price_card(fake, pricing=pricing)
+    caplog.clear()
+    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert failures(caplog) == [("card:me06-001", "SCHEMA_CHANGED")]
+    assert checks(adapters) == (0, 0, 0)
+    assert events(caplog, "observation.lasting_move") == []
+    assert (dump(data_dir), metric("anomalies_flagged_total")) == (stored, flagged)
+
+    # With the series repaired, the same prices do count: the card above was not a quiet one.
+    break_series(data_dir, "vat = 'UNKNOWN'", f"product_id = {foil}")
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert checks(adapters) == (12, 1, 1)
+    assert len(events(caplog, "observation.lasting_move")) == 1
+    assert metric("anomalies_flagged_total") == flagged + 1
+
+
+# -- a printing that stops resolving (Owner, 2026-12-18) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("variants", "lost"),
+    [
+        (WITH_PROMO, {"base": "AMBIGUOUS", "foil": "AMBIGUOUS"}),
+        ({"normal": True, "holo": True, "reverse": True}, {"base": "AMBIGUOUS"}),
+        ({"normal": True}, {"foil": "INCOMPLETE_KEY"}),
+        ({"reverse": True}, {"base": "INCOMPLETE_KEY"}),
+        ({"holo": True, "reverse": True}, {"base": "NO_MATCH"}),
+    ],
+    ids=["extra-flag", "two-base-flags", "no-foil-flag", "no-base-flag", "unknown-product"],
+)
+def test_a_printing_that_stops_resolving_is_logged_once(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    caplog: pytest.LogCaptureFixture,
+    variants: dict[str, bool],
+    lost: dict[str, str],
+) -> None:
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    caplog.clear()
+    day = fetch_days(fake, 3, 3)
+    assert unlinked(caplog) == []
+    day = fetch_days(fake, 3, start=day, variants=variants)
+    assert unlinked(caplog) == [(f"card:me06-001:{name}", why) for name, why in lost.items()]
+    assert len(candidates(data_dir)) == len(lost)
+    caplog.clear()
+    fetch_days(fake, 3, 3, start=day, variants=variants)  # refreshed, and not logged again
+    assert len(candidates(data_dir)) == len(lost)
+    assert unlinked(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("imported", "variants"),
+    [(False, BOTH_PRINTINGS), (True, WITH_PROMO)],
+    ids=["no-catalog", "ambiguous-from-the-start"],
+)
+def test_a_printing_that_was_never_linked_is_not_logged_as_unlinked(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    caplog: pytest.LogCaptureFixture,
+    imported: bool,
+    variants: dict[str, bool],
+) -> None:
+    price_card(fake, variants=variants)
+    if imported:
+        assert cli.main(IMPORT) == cli.EXIT_OK
+    fetch_days(fake, 3, 3, variants=variants)
+    assert len(candidates(data_dir)) == 2
+    assert unlinked(caplog) == []
+
+
+def test_a_printing_without_prices_on_its_product_is_not_logged_as_unlinked(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both products exist, but only the foil one ever had a price."""
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    no_base = dict.fromkeys(("low", "trend", "avg", "avg1", "avg7", "avg30"))
+    price_card(fake, pricing=block(f"{FIRST_DAY}T12:30:00.000Z", **no_base))
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert owners(data_dir) == {(product(data_dir, "en", flag="reverse"), None): 6}
+    fetch_days(fake, 3, start=FIRST_DAY + timedelta(days=1), variants=WITH_PROMO)
+    assert len(candidates(data_dir)) == 2
+    assert unlinked(caplog) == [("card:me06-001:foil", "AMBIGUOUS")]
+
+
+def test_a_printing_linked_from_the_queue_is_logged_each_time_it_is_lost(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each loss makes a new candidate, so each one is a new warning."""
+    both = [(f"card:me06-001:{name}", "AMBIGUOUS") for name in ("base", "foil")]
+    day = fetch_days(fake, 3)  # no catalog yet: two candidates, linked on the next run
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    for waiting in (4, 6):
+        day = fetch_days(fake, 3, start=day)
+        assert {row[2] for row in candidates(data_dir)} == {"LINKED"}
+        caplog.clear()
+        day = fetch_days(fake, 3, start=day, variants=WITH_PROMO)
+        assert len(candidates(data_dir)) == waiting
+        assert unlinked(caplog) == both
+
+
+def test_a_rolled_back_unlink_is_logged_by_the_run_that_creates_the_candidate(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The base printing is lost, but the foil one, still linked, fails the card."""
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 3)
+    foil = f"product_id = {product(data_dir, 'en', flag='reverse')}"
+    break_series(data_dir, "vat = 'INCLUDED'", foil)
+    two_bases = {"normal": True, "holo": True, "reverse": True}
+    price_card(fake, variants=two_bases, pricing=block(f"{day}T12:30:00.000Z"))
+    caplog.clear()
+    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert candidates(data_dir) == [] and unlinked(caplog) == []
+    break_series(data_dir, "vat = 'UNKNOWN'", foil)
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert unlinked(caplog) == [("card:me06-001:base", "AMBIGUOUS")]

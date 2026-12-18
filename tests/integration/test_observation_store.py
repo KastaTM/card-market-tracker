@@ -573,7 +573,7 @@ def test_a_candidate_linked_in_the_same_transaction_is_compared(market: Market, 
             replace(stored, status=CandidateStatus.LINKED, linked_product_id=en)
         )
         outcomes = [
-            repos.observations.append(price(product(en), day, amount))
+            repos.observations.append(price(product(en), day, amount), NOT_CHECKED)
             for day, amount in ((1, "10.00"), (2, "11.00"), (3, "12.00"))
         ]
     assert outcomes == [UNCHANGED, CONFLICTING, STORED]
@@ -767,8 +767,8 @@ def test_a_failed_transaction_stores_nothing(market: Market, en: int) -> None:
         pass
 
     with pytest.raises(CardFailed), market.uow.transaction() as repos:
-        assert repos.observations.append(price(product(en), 1)) is STORED
-        assert repos.observations.append(price(product(en), 1, key=AVG7)) is STORED
+        assert repos.observations.append(price(product(en), 1), NOT_CHECKED) is STORED
+        assert repos.observations.append(price(product(en), 1, key=AVG7), NOT_CHECKED) is STORED
         raise CardFailed
     assert (market.rows(), market.count_series()) == ([], 0)
     assert market.append(price(product(en), 1)) is STORED
@@ -777,8 +777,8 @@ def test_a_failed_transaction_stores_nothing(market: Market, en: int) -> None:
 def test_one_refused_price_undoes_the_whole_card(market: Market, en: int) -> None:
     market.append(price(product(en), 1))
     with pytest.raises(SeriesMismatchError), market.uow.transaction() as repos:
-        assert repos.observations.append(price(product(en), 1, key=AVG7)) is STORED
-        repos.observations.append(price(product(en), 2, currency="USD"))
+        assert repos.observations.append(price(product(en), 1, key=AVG7), NOT_CHECKED) is STORED
+        repos.observations.append(price(product(en), 2, currency="USD"), NOT_CHECKED)
     assert (len(market.rows()), market.count_series()) == (1, 1)
 
 
