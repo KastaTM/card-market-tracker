@@ -1356,6 +1356,46 @@ def test_a_printing_linked_from_the_queue_is_logged_each_time_it_is_lost(
         assert unlinked(caplog) == both
 
 
+def test_a_printing_linked_from_the_queue_is_logged_when_its_mapping_is_gone(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without the catalog's mapping, only the linked candidate still names the product."""
+    day = fetch_days(fake, 3)  # no catalog yet: two candidates, linked on the next run
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 3, start=day)
+    en = product(data_dir, "en")
+    assert ("card:me06-001:base", "LINKED", en) in [
+        (r[0], r[2], r[3]) for r in candidates(data_dir)
+    ]
+    assert owners(data_dir)[(en, None)] == 6
+    sql(data_dir, "DELETE FROM external_id_mapping WHERE external_id LIKE 'card:me06-001:%'")
+    caplog.clear()
+    day = fetch_days(fake, 3, start=day)
+    both = [(f"card:me06-001:{name}", "NO_MATCH") for name in ("base", "foil")]
+    assert unlinked(caplog) == both
+    assert len(candidates(data_dir)) == 4
+    fetch_days(fake, 3, start=day)  # refreshed, and not logged again
+    assert unlinked(caplog) == both
+    assert len(candidates(data_dir)) == 4
+
+
+def test_a_holo_base_printing_that_stops_resolving_is_logged_once(
+    data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The base printing of a card is its `holo` product when it has no `normal` one."""
+    holo = {"normal": False, "holo": True, "reverse": True}
+    price_card(fake, variants=holo)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    day = fetch_days(fake, 3, variants=holo)
+    assert owners(data_dir)[(product(data_dir, "en", flag="holo"), None)] == 6
+    caplog.clear()
+    lost = [("card:me06-001:base", "INCOMPLETE_KEY")]
+    day = fetch_days(fake, 3, start=day, variants={"reverse": True})
+    assert unlinked(caplog) == lost
+    fetch_days(fake, 3, start=day, variants={"reverse": True})  # refreshed, not logged again
+    assert unlinked(caplog) == lost
+
+
 def test_a_rolled_back_unlink_is_logged_by_the_run_that_creates_the_candidate(
     data_dir: Path, fake: FakeTcgdex, caplog: pytest.LogCaptureFixture
 ) -> None:

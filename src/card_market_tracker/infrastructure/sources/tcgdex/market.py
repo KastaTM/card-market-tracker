@@ -109,8 +109,8 @@ def _utc_now() -> datetime:
 
 @dataclass
 class _CardChanges:
-    """What one card adds to the counts and the log. Applied only after its transaction
-    commits, so a rolled-back card leaves no count and no warning."""
+    """What one card adds to the counts, and the warnings about what it stored. Applied only
+    after its transaction commits, so a rolled-back card leaves neither."""
 
     tally: Tally[str]
     warnings: list[tuple[str, dict[str, object]]]
