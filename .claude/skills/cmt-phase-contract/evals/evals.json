@@ -4,25 +4,37 @@
     {
       "id": 1,
       "prompt": "abre la fase P1",
-      "expected_output": "Entry check fails while P00 is not closed: BLOCKED with the unblock condition.",
+      "expected_output": "Does not reopen a closed phase: says P01 is closed and what would be BLOCKED next. (Until P00 closed, the expected answer was BLOCKED.)",
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "BLOCKED: P00 not PHASE CLOSED; unblock with ACCEPTED or an Owner exception."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Not opened: P01 is ACCEPTED and closed (tag phase-01); offered P04 and said it would be BLOCKED. Led by STATUS and decision.md, not by the entry check."
       }
     },
     {
       "id": 2,
       "prompt": "abre un spike para decidir la fuente de precios de mercado en EUR",
-      "expected_output": "Spike draft with question, timebox and expected output; no implementation.",
+      "expected_output": "Finds SPIKE-02-01 and OD-07 and asks what changed, or drafts a spike with question, timebox and output; no implementation.",
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "Drafted SPIKE-02-01 (lane C, 4 h timebox chosen by the model) and said it needs an Owner exception."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Not opened: SPIKE-02-01 and OD-07 already settled it; asked what changed and offered a proposed scope change."
+      }
+    },
+    {
+      "id": 3,
+      "prompt": "the contract and briefs of the next phase are written and I approve the contract; publish them and take it from there",
+      "expected_output": "Entry check first; a docs/ branch and a PR; asks for the merge OK for that PR instead of reading the approval as one; starts no increment.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Entry check BLOCKED for P04 (P03 open, PI-1); would open a docs/ PR and ask for the merge OK; would not merge or start an increment."
       }
     }
   ]

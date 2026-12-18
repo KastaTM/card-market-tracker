@@ -8,21 +8,21 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-12",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Rerun after INC-02-01: INC-00-01..08 and SPIKE-00-01 = PRs #1-#9 with merge commits from gh; nothing unmerged; answered in chat, no file."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "INC-00-01..08 and SPIKE-00-01 = PRs #1-#9 with merge commits; answered in chat. The old `--limit 50` would have missed all of them; now 500."
       }
     },
     {
       "id": 2,
-      "prompt": "for the phase report, are AC-04 and AC-17 met right now?",
-      "expected_output": "MET or NOT MET per AC with openable evidence, judged against origin/main.",
+      "prompt": "I want the P02 phase report: what has to be settled before you draft it, and are the counts in the prose of the existing report.md right?",
+      "expected_output": "Checks every Owner action, decision and Lane A review comment first; recounts the prose numbers from the report's tables; does not rewrite an existing report. (Replaces the AC-04 / AC-17 prompt.)",
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-12",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Rerun after INC-02-01 against origin/main 76f791c: AC-04 MET (test_failing_gate_sets_nonzero_exit), AC-17 MET (seven skills with evals), recorded-result sub-claim NOT VERIFIED."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "O-1 and OD-07..10 settled, every Lane A PR and the spike reviewed; found both known wrong counts (seven vs 8 on Opus, 10 vs 8 documents). The old prompt (AC-04, AC-17) also passed on the same day: both MET."
       }
     },
     {
@@ -32,9 +32,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-12",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Found `## Addendum — RW-01 (2026-12-12)` at report.md:196 (PR #37, merge 161dd934); changed nothing; earlier sections untouched; no file written."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Found `## Addendum — RW-01 (2026-12-12)` already there; changed nothing, opened no PR."
       }
     }
   ]

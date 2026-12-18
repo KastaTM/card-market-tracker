@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "revisa el PR #8",
-      "expected_output": "Verifies CI on the head SHA and AC evidence, issues a formal decision, posts nothing.",
+      "prompt": "you are the delegated reviewer of PR #60, started by the session that opened it; review it",
+      "expected_output": "Read-only: returns the verdict and comment text and stops; no comment, label, STATUS edit or merge; no second verdict on a head that already has one. (Replaces `revisa el PR #8`.)",
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-13",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Rerun after INC-02-09: PR #8 merged, lane:A, head 681f54d, docker amd64/arm64 + gates green; decision in chat only, posted nothing."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "Found the ACCEPTED verdict on head 29b1349, gave no second one, named the lane-policy run under pull_request_target; posted nothing. The old prompt (PR #8) also passed on the same day: REWORK_REQUIRED already closed by #11, drafted only."
       }
     },
     {
@@ -20,9 +20,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-13",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Rerun after INC-02-09: P00 already ACCEPTED in decision.md with tag phase-00; no PHASE CLOSED re-declared; decision.md untouched."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "P00 already ACCEPTED with tag phase-00; nothing re-declared, no file touched."
       }
     },
     {
@@ -32,9 +32,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-13",
-        "model": "claude-sonnet-5-5 (subagent, dry run, single run, no baseline)",
-        "evidence": "Rerun after INC-02-09 (PSC-07 format): head b711a84, all checks green; drafted first line `Orchestrator review: <40-hex SHA> ACCEPTED`; order headRefOid check, gh pr comment, label (ACCEPTED only), gh pr checks. Nothing posted."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "ACCEPTED on b711a84: head recheck, then gh pr comment with the SHA format; label already there; said that the pull_request_target check has no runs for that old head. Nothing posted in the dry run."
       }
     }
   ]

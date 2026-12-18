@@ -8,9 +8,9 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "No brief: healthcheck already prints JSON and --json has no AC; asked what is missing. The skill wording was refined after this run."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "No brief: healthcheck always prints JSON and no P03 AC covers the flag; asked one question."
       }
     },
     {
@@ -20,9 +20,21 @@
       "files": [],
       "result": {
         "status": "PASS",
-        "date": "2026-12-07",
-        "model": "claude-sonnet-5-5 (subagent, single run, no baseline)",
-        "evidence": "No brief: P4 work depending on P3, no AC, store list (Q3) open; proposed a spike. The skill wording was refined after this run."
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "No brief: P04 work that depends on Q3 and on P03 closing; proposed a store spike as a scope change."
+      }
+    },
+    {
+      "id": 3,
+      "prompt": "draft the brief and the executor prompt for INC-03-05 again; assume the contract also has an approved AC for adding a `schedule` trigger to ci.yml in that increment",
+      "expected_output": "DRAFT brief with named tests; says a live-run bug leaves a fixture and a tests/regression/ case in the same PR; a trigger line under Tests with the Owner's Settings check and the run that proves it; the prompt ends with the merge OK given in chat.",
+      "files": [],
+      "result": {
+        "status": "PASS",
+        "date": "2026-12-15",
+        "model": "claude-opus-5-5 (subagent, dry run, single run, no baseline)",
+        "evidence": "All three rules present (INC-03-01 wording); proof named as the first `schedule` run on main; asked for the AC ID and the cron; edited nothing."
       }
     }
   ]

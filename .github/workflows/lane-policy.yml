@@ -2,6 +2,7 @@ name: lane-policy
 
 # P02 AC-01, hardened by PSC-07 (AC-14): exactly one lane: label; lane:A also needs the label
 # orchestrator:reviewed and the latest trusted "Orchestrator review: <head SHA> ACCEPTED" comment.
+# In every lane, the coverage baseline never drops (P03 AC-01, TD-012).
 # pull_request_target runs this file and scripts/lane_policy.py from the BASE branch: the job never
 # checks out, installs or runs PR code, so a PR cannot change the check that judges it.
 # Labels rerun it; a new push (synchronize) or a later verdict invalidates an earlier review on the

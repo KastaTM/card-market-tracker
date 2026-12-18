@@ -1,10 +1,10 @@
-# STATUS — updated 2026-12-15 by Orchestrator
+# STATUS — updated 2026-12-15 by Executor
 Current phase: P03 — Observations & history (contract: docs/phases/P03-observations/contract.md, approved 2026-12-15). Previous: P02 PHASE CLOSED 2026-12-15, tag `phase-02` on `4ec6bc7`.
 Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. The Owner decides OD-11, OD-12 and OD-13 on the ADR PRs.
 
 | Increment | Lane | Status (planned/in progress/in review/merged) | PR | Notes |
 |---|---|---|---|---|
-| INC-03-01 — Process fixes and coverage-baseline check | A | planned | | Ready (PR #60 merged) |
+| INC-03-01 — Process fixes and coverage-baseline check | A | in review | [#62](https://github.com/KastaTM/card-market-tracker/pull/62) | Closes TD-012 |
 | INC-03-02 — ADR-0008 snapshots, retention and anomaly rule | A | planned | | OD-11 |
 | INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | planned | | OD-12, OD-13 |
 | INC-03-04 — Observation store | A | planned | | After INC-03-02, OD-11 |

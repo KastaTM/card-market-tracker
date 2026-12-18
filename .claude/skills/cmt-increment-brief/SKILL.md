@@ -29,7 +29,8 @@ Done when: gates PASS · reviewer OK · STATUS updated (+ Owner approval if Lane
 - **ID:** the next free number in the phase.
 - **Lane:** ADRs, schema and migrations, identity and matching, breaking data contracts, security, CI, new dependencies and agent tooling are A. When in doubt use the higher lane.
 - **ACs:** only ACs the contract already has. Work that needs a new AC is a contract change: say so and stop.
-- **Tests:** name them, with the behaviour each proves. Tests are written first.
+- **Tests:** name them, with the behaviour each proves. Tests are written first. If the increment includes a live run, the brief says that any bug found in it leaves a fixture and a case in `tests/regression/` in the same PR (missed in P01 and in P02).
+- **Workflow triggers:** only if the increment adds or changes one, add a line under `Tests:` saying that the Owner confirms in the repo's Settings → Actions that the event is allowed before the merge, and which later run will prove it. `pull_request_target` merged in PR #51 and then ended in `startup_failure` on PR #52.
 - **Size:** under about 400 changed lines excluding fixtures. If larger, split into several briefs and show the dependencies.
 - **Dependencies:** name any new package explicitly; one not named in the brief cannot be added.
 
@@ -40,7 +41,7 @@ Increment: INC-NN-XX — <title> · Lane <A|B|C>
 Read: AGENTS.md, docs/STATUS.md, docs/phases/PNN-<name>/increments.md (#INC-NN-XX), contract.md
 Model: <from the contract's model profile>
 Notes: <only what the brief does not already say>
-Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Do not merge.
+Finish with the Increment Report (context Appendix F), then follow Executor workflow step 7. Merge only after the Owner's OK for that PR, given in chat.
 ```
 
 ## Where it goes
