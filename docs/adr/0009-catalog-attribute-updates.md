@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-18 |
 
 ## Context
@@ -115,6 +115,8 @@ On `card_set` and `product`, `updated_at` is **the UTC time of the last change o
 - A third catalog language, or `ja` with its own authority: re-check the language order of rule 4.
 
 ## Owner decision (OD-12)
+**Decided by the Owner on 2026-12-18** ([PR #64](https://github.com/KastaTM/card-market-tracker/pull/64#issuecomment-7845346111)): option (a). The options below are kept as the record.
+
 Accepting this ADR records rules the Owner already approved on 2026-12-12. It adds nothing new.
 - **(a) Recommended:** accept as written.
 - (b) Change one of the rules, for example per-language set names, or letting a missing value clear a stored one. That is new behaviour: a separate Lane A increment with its own tests, outside INC-03-03.

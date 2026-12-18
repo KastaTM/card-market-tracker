@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-18 |
 
 ## Context
@@ -438,6 +438,8 @@ A request-free source that loses any condition, for example by downloading its f
 - **P6:** alert delivery starts. Route `backup.failed`, `schedule.period_lost` and host blocks to alerts.
 
 ## Owner decision (OD-13)
+**Decided by the Owner on 2026-12-18** ([PR #64](https://github.com/KastaTM/card-market-tracker/pull/64#issuecomment-7845346111)): every recommended option, 1(a) to 9(a). The options below are kept as the record.
+
 Accepting this ADR decides the points below. Each has a recommendation, and the Decision is written for the recommended options, so accepting them needs no further edit. The alternatives are viable unless marked otherwise.
 
 1. **A PC that was off at 13:15 UTC and starts the next morning** (section 2).
