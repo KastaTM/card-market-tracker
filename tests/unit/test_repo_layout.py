@@ -205,3 +205,30 @@ def test_p2_adrs_cover_contract_points(name: str, points: tuple[str, ...]) -> No
     text = _read(f"docs/adr/{name}")
     missing = [point for point in points if point not in text]
     assert not missing, (name, missing)
+
+
+# P03 AC-02 / AC-03: the P3 ADRs exist and fix every point the contract lists.
+P3_ADR_POINTS = {
+    "0008-observation-storage.md": (
+        "window_days",
+        "language_agnostic",
+        "observed_at",
+        "fetched_at",
+        "LINKED",
+        "REJECTED",
+        "Money",
+        "minor units",
+        "ANOMALOUS_INPUT",
+        "Raw payload",
+        "ADR-0007",
+        "option C",
+        "backup",
+    ),
+}
+
+
+@pytest.mark.parametrize(("name", "points"), sorted(P3_ADR_POINTS.items()))
+def test_p3_adrs_cover_contract_points(name: str, points: tuple[str, ...]) -> None:
+    text = _read(f"docs/adr/{name}")
+    missing = [point for point in points if point not in text]
+    assert not missing, (name, missing)
