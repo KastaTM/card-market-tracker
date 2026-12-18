@@ -9,8 +9,8 @@ Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. 
 | INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | merged | [#64](https://github.com/KastaTM/card-market-tracker/pull/64) | OD-12, OD-13 decided 2026-12-18; closed TD-016 |
 | INC-03-04 — Observation store | A | merged | [#65](https://github.com/KastaTM/card-market-tracker/pull/65) | Closed TD-008 |
 | INC-03-05 — Persist market observations | A | merged | [#66](https://github.com/KastaTM/card-market-tracker/pull/66) | Live run of `me04` in the PR |
-| INC-03-06 — `ANOMALOUS_INPUT` check | B | in review | [#67](https://github.com/KastaTM/card-market-tracker/pull/67) | With the scope change below |
-| INC-03-07 — Historical queries and `cmt history` | B | planned | | After INC-03-06 |
+| INC-03-06 — `ANOMALOUS_INPUT` check | B | merged | [#67](https://github.com/KastaTM/card-market-tracker/pull/67) | With the scope change below |
+| INC-03-07 — Historical queries and `cmt history` | B | in review | [#68](https://github.com/KastaTM/card-market-tracker/pull/68) | |
 | INC-03-08 — Backups: create, verify, rotate, schedule, restore | A | planned | | After INC-03-03, INC-03-04, OD-13 |
 | INC-03-09 — Host blocking and market schedule | A | planned | | After INC-03-03, INC-03-06, OD-13 |
 | INC-03-10 — Pi deployment package | A | planned | | After INC-03-08 |
