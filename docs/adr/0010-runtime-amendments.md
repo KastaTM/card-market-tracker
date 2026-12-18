@@ -96,7 +96,7 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 
 **Progress.** Rows in `source_unit_state` under source `tcgdex-market`:
 - `card:<card id>` and `set:<set code>`, with `fingerprint` = the fetch day (`YYYY-MM-DD`) and `completed_at` = when;
-- the adapter's skip rule: a card or set whose row holds today's date, **or a later one** (the clock went back), is skipped without a request.
+- the adapter's skip rule: a card or set whose row holds today's date, **or tomorrow's** (the clock went back), is skipped without a request. A row dated later than tomorrow is ignored, as if absent, and logged `market.guard.future_mark` at WARNING, so a clock that ran more than a day ahead cannot silence a set for days.
 
 **A card is marked once the source has answered** (HTTP 200, or 404), whatever happens after:
 - **Success:** the mark is written in the card's own transaction, together with its observations and candidate changes (INC-03-05).
@@ -115,7 +115,7 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 - **Failed listing:** an unknown or empty set (`EMPTY_RESULT`), or another set's ID (`INVALID_PAYLOAD`). `_cards_of` runs inside its own unit `set:<code>`, so this is a counted unit failure and the other sets are still fetched (AC-09).
 
 **Done and partly fetched.**
-- A set is **done today** when its set row holds today's date, or a later one.
+- A set is **done today** when its set row holds today's date, or tomorrow's; a later date is ignored with the same WARNING.
 - A set is **partly fetched** when some of its cards have today's row and the set has none. A later run the same day reads its listing again and requests only the cards without today's row.
 
 **Zero-items rule.** `items_seen` counts priced cards plus the cards the guard skipped. A resume whose remaining cards were all fetched already is therefore not `EMPTY_RESULT`. A run that requests cards and finds no price at all still is, as today (ADR-0005).
@@ -142,7 +142,8 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 - **Midnight.** With the 23:30 latest start, a scheduled run ends before midnight, except for an overrun of at most one request deadline (ADR-0005). A card requested after 00:00 UTC still belongs to the new fetch day, and that day's run skips it.
 - **Clock.**
   - After `scheduler.clock_check_expired`, no market attempt starts until the clock check passes again: the wall clock must be no earlier than the latest `source_health.updated_at`. A clock that is behind would otherwise date both the guard and the prices wrongly.
-  - A clock running behind can also make a stored fetch day later than today; such a day counts as done.
+  - A clock running behind can also make a stored fetch day later than today; such a day counts as done only up to tomorrow (see Progress).
+  - The block is logged `market.clock_blocked` at ERROR at every due time it skips. If a `source_health.updated_at` was written far in the future, it never clears by itself: the runbook (INC-03-09) says how to correct that row with the service stopped.
 - **Restore.** A restore rolls the guard back (section 4).
 - **Other data folders.** The guard does not see them: the development checkout and the PC instance each have their own. People keep the limit across folders (contract).
 
