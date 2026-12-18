@@ -12,7 +12,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Polling interval | On demand: `cmt catalog import --source curated-sealed` after the Owner edits the files. |
 | Owner module | `catalog` (adapter in `infrastructure/sources/curated_sealed/`) |
 | Verdict | ALLOWED (Owner decision OD-02, 2026-12-08) |
-| Health status | DISABLED (source health states arrive in P2; the import runs on demand) |
+| Health status | Not tracked: a request-free source, outside the adapter framework under the ADR-0005 exception of [ADR-0010](../adr/0010-runtime-amendments.md) (closes TD-016); the import runs on demand |
 
 ## Notes
 - **Catalog authority (ADR-0004):** `SEALED` in `en`, `es`. It may create canonical sealed products and name a canonical set directly. Code: `CATALOG_AUTHORITIES` in `src/card_market_tracker/infrastructure/sources/authorities.py`.
