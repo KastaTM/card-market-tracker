@@ -2,21 +2,22 @@
 
 `cmt market fetch --source tcgdex-market` reads each card of a set once (prices are
 the same in every language, so one language is enough), validates the pricing block
-(`market-tcgdex-market-v1`), maps each priced printing to canonical products and
-normalizes it into `MarketObservation`s, which are kept in memory, never stored (P3).
+(`market-tcgdex-market-v1`), maps each priced printing to canonical products and stores
+its prices as daily snapshots (ADR-0008), in one transaction per card.
 
 Mapping (Owner decisions, 2026-12-14):
 - **Identity:** the price comes inside the TCGdex card, so it reuses the TCGdex
   catalog's own mapping `card:<id>:<language>:<flag>` (source `tcgdex`), read only. No
   mapping is created for `tcgdex-market`: a market source never creates catalog
   entries, and a copy would add nothing (ADR-0007, market facets).
-- **Language (option A):** one price is observed for every language's canonical
-  product the catalog holds, marked `language_agnostic`.
+- **Language (option A):** one price counts for every language's canonical product the
+  catalog holds. It is stored once, marked `language_agnostic` (ADR-0008 §4).
 - **Printing:** `base` is the card's own printing, the one of `normal`/`holo` flagged
   `true`; `foil` is `reverse`. No or several candidates → `INCOMPLETE_KEY` / `AMBIGUOUS`.
 - **No product:** the printing goes to the review queue under `tcgdex-market`,
   external ID `card:<id>:<printing>`, as `SET_NOT_FOUND` (the catalog has not imported
-  the set) or `NO_MATCH`; a later run that links it marks that candidate `LINKED`.
+  the set) or `NO_MATCH`, and its prices are stored against that candidate. A later run
+  that links it marks the candidate `LINKED`, and its history follows (ADR-0008 §5).
 
 One card is one unit with the `continue` policy: a bad card is counted and the run
 goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`.
@@ -25,13 +26,14 @@ goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`.
 from __future__ import annotations
 
 import logging
+from collections import Counter as Tally
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from card_market_tracker.catalog.enums import CandidateReason, CandidateStatus, EntityType
-from card_market_tracker.catalog.repositories import CatalogRepositories, UnitOfWork
+from card_market_tracker.catalog.repositories import CatalogRepositories
 from card_market_tracker.infrastructure.http import SourceRequestError
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.sources.catalog_import import (
@@ -61,11 +63,22 @@ from card_market_tracker.infrastructure.sources.tcgdex.pricing import (
 )
 from card_market_tracker.normalization.catalog_service import CatalogService
 from card_market_tracker.observations.market import MarketObservation
+from card_market_tracker.observations.store import (
+    MarketRepositories,
+    MarketUnitOfWork,
+    NotASingleError,
+    SeriesKey,
+    SeriesMismatchError,
+    StoreOutcome,
+)
 
 log = logging.getLogger(__name__)
 MARKET_SOURCE = "tcgdex-market"
 LANGUAGES: tuple[TcgdexLanguage, ...] = ("en", "es")  # the catalog's languages (OD-01)
 NOT_FOUND = 404
+# A price dated later than this after the fetch is invalid: it would hold a day that has
+# not happened, and stored days are never corrected (ADR-0008 §2).
+MAX_CLOCK_AHEAD = timedelta(minutes=10)
 
 
 @dataclass
@@ -78,7 +91,10 @@ class MarketCounts:
     linked: int = 0  # printings linked to at least one canonical product
     candidates: int = 0  # printings sent to (or refreshed in) the review queue
     rejected: int = 0  # printings whose candidate a person rejected: no observation
-    observations: int = 0
+    sibling_mismatches: int = 0  # printings whose products are not one card (ADR-0008 §4)
+    stored: int = 0  # prices written as a new day of their series
+    unchanged: int = 0  # that day already held the same amount
+    conflicting: int = 0  # that day held another amount, which stays
 
 
 def _utc_now() -> datetime:
@@ -120,12 +136,11 @@ class TcgdexMarketAdapter:
             raise ValueError("a market fetch needs at least one set")
         self._service, self._set_ids, self._clock = service, set_ids, clock
         self.counts = MarketCounts()
-        self.observations: list[MarketObservation] = []
 
     def run(self, ctx: RunContext) -> RunResult:
         if ctx.client is None or ctx.uow is None:
             raise TypeError("the market adapter needs the run's client and unit of work")
-        self._client, self._uow = ctx.client, cast(UnitOfWork, ctx.uow)
+        self._client, self._uow = ctx.client, cast(MarketUnitOfWork, ctx.uow)
         for set_id in self._set_ids:
             language, card_ids = self._cards_of(set_id)
             for card_id in card_ids:
@@ -193,36 +208,52 @@ class TcgdexMarketAdapter:
             self.counts.cards += 1
             self.counts.unpriced_cards += 1
             return
+        if prices[0].observed_at > fetched_at + MAX_CLOCK_AHEAD:  # one timestamp per card
+            raise CatalogImportError(
+                ErrorCategory.INVALID_PAYLOAD,
+                f"card {card.id!r}: prices dated {prices[0].observed_at.isoformat()}, after "
+                f"their fetch at {fetched_at.isoformat()}",
+                set_id=set_id,
+            )
         printings = sorted({price.printing for price in prices})
-        observations: list[MarketObservation] = []
-        outcomes: list[str] = []
-        with self._uow.transaction() as repos:
-            for printing in printings:
-                group = [price for price in prices if price.printing == printing]
-                made, outcome = self._apply(repos, card, set_id, printing, group, fetched_at)
-                observations.extend(made)
-                outcomes.append(outcome)
+        tally: Tally[str] = Tally()
+        try:
+            with self._uow.transaction() as repos:
+                for printing in printings:
+                    group = [price for price in prices if price.printing == printing]
+                    tally += self._apply(repos, card, set_id, printing, group, fetched_at)
+        # Caught outside the transaction, so the whole card is already rolled back.
+        except SeriesMismatchError as error:  # ADR-0010 §8.4
+            raise CatalogImportError(
+                ErrorCategory.SCHEMA_CHANGED, f"card {card.id!r}: {error}", set_id=set_id
+            ) from error
+        except NotASingleError as error:  # a wrong catalog mapping, not a reason to stop
+            raise CatalogImportError(
+                ErrorCategory.INVALID_PAYLOAD, f"card {card.id!r}: {error}", set_id=set_id
+            ) from error
         # Counted after commit, so a rolled-back card adds nothing.
         counts = self.counts
         counts.cards += 1
         counts.priced_cards += 1
         counts.prices += len(prices)
-        counts.linked += outcomes.count("linked")
-        counts.candidates += outcomes.count("candidate")
-        counts.rejected += outcomes.count("rejected")
-        counts.observations += len(observations)
-        self.observations.extend(observations)
+        for name, amount in tally.items():
+            setattr(counts, name, getattr(counts, name) + amount)
         catalog_counter("products_processed_total").inc(len(printings), source=MARKET_SOURCE)
+        if tally[StoreOutcome.STORED]:
+            catalog_counter("observations_created_total").inc(
+                tally[StoreOutcome.STORED], source=MARKET_SOURCE
+            )
 
     def _apply(
         self,
-        repos: CatalogRepositories,
+        repos: MarketRepositories,
         card: Card,
         set_id: str,
         printing: Printing,
         prices: list[MarketPrice],
         fetched_at: datetime,
-    ) -> tuple[list[MarketObservation], str]:
+    ) -> Tally[str]:
+        """Resolve one printing and store its prices; returns what to add to the counts."""
         external_id = f"card:{card.id}:{printing}"
         latest = repos.candidates.find_latest(MARKET_SOURCE, external_id)
         if latest is not None and latest.status is CandidateStatus.REJECTED:
@@ -234,20 +265,27 @@ class TcgdexMarketAdapter:
                 reason=latest.reason,
                 ingestion_record=latest.record,
             )
-            return [], "rejected"
+            return Tally(rejected=1)
         flag = resolve_flag(card, printing)
         products = [] if isinstance(flag, CandidateReason) else self._products(repos, card, flag)
         if products:
-            # One candidate links one product (ADR-0003): the first language's.
+            # One candidate links one product (ADR-0003): the first language's. Linked before
+            # storing, so a day the candidate already holds is not stored twice (ADR-0008 §5).
             self._service.link_open_candidate(
                 repos, source=MARKET_SOURCE, external_id=external_id, product_id=products[0]
             )
-            observed = [
-                _observation(price, fetched_at, product_id=product_id)
-                for product_id in products
-                for price in prices
-            ]
-            return observed, "linked"
+            keys = {price: _key(price) for price in prices}
+            anchors = repos.observations.anchors(products, keys.values(), record=external_id)
+            tally: Tally[str] = Tally(linked=1)
+            if anchors.mismatched:
+                tally["sibling_mismatches"] += 1
+            return tally + _store(
+                repos,
+                [
+                    _observation(price, fetched_at, product_id=anchors.by_key[key])
+                    for price, key in keys.items()
+                ],
+            )
         reason = flag if isinstance(flag, CandidateReason) else self._why_unmatched(repos, set_id)
         record: dict[str, Any] = {
             "card_id": card.id,
@@ -264,9 +302,10 @@ class TcgdexMarketAdapter:
             reason=reason,
             ingestion_record=record,
         )
-        return [
-            _observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices
-        ], "candidate"
+        return Tally(candidates=1) + _store(
+            repos,
+            [_observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices],
+        )
 
     @staticmethod
     def _products(repos: CatalogRepositories, card: Card, flag: str) -> list[int]:
@@ -285,6 +324,15 @@ class TcgdexMarketAdapter:
             for language in LANGUAGES
         )
         return CandidateReason.NO_MATCH if known else CandidateReason.SET_NOT_FOUND
+
+
+def _key(price: MarketPrice) -> SeriesKey:
+    return SeriesKey(MARKET_SOURCE, price.price_type, price.window_days)
+
+
+def _store(repos: MarketRepositories, observations: list[MarketObservation]) -> Tally[str]:
+    """The only place that writes a price, for products and candidates alike."""
+    return Tally(repos.observations.append(observation) for observation in observations)
 
 
 def _observation(

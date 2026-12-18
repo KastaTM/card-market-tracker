@@ -46,6 +46,11 @@ class SeriesMismatchError(ValueError):
     candidate's included, or a language scope that differs from the owner's own series."""
 
 
+class NotASingleError(ValueError):
+    """A language-agnostic price on a product that is not a single: no ADR defines which
+    sealed products are the same one in another language."""
+
+
 @dataclass(frozen=True)
 class SeriesKey:
     source: str
@@ -120,12 +125,19 @@ class Anchors:
 class ObservationRepository(Protocol):
     """Append-only: no method changes or deletes a stored value."""
 
-    def anchors(self, products: Sequence[int], keys: Iterable[SeriesKey]) -> Anchors:
+    def anchors(
+        self,
+        products: Sequence[int],
+        keys: Iterable[SeriesKey],
+        *,
+        record: str | None = None,
+    ) -> Anchors:
         """Where the language-agnostic prices of one card printing go.
 
         `products` are the canonical products the printing resolved to, in catalog
         language order. The anchor is the one that already owns the series, else the
-        first."""
+        first. `record` is the source record's external ID, for the mismatch log.
+        `NotASingleError` when the first product is not a single."""
         ...
 
     def history(

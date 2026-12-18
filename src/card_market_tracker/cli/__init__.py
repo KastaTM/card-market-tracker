@@ -93,9 +93,9 @@ def _parser() -> argparse.ArgumentParser:
     importer.add_argument(
         "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
     )
-    market = commands.add_parser("market", help="market prices (not stored before P3)")
+    market = commands.add_parser("market", help="market prices")
     market_commands = market.add_subparsers(dest="market_command")
-    fetch = market_commands.add_parser("fetch", help="fetch, map and normalize market prices")
+    fetch = market_commands.add_parser("fetch", help="fetch, map and store market prices")
     fetch.add_argument("--source", required=True, choices=sorted(MARKET_SOURCES))
     fetch.add_argument(
         "--set", dest="set_id", type=_set_id, help="one set code (default: the source's watchlist)"
@@ -317,8 +317,8 @@ _TCGDEX_ID: TypeAdapter[str] = TypeAdapter(TcgdexId)
 
 
 def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
-    """`market fetch` through the runner with the manual budget (P02 AC-10): validates, maps
-    and normalizes prices into observations, which are counted, never stored (P3)."""
+    """`market fetch` through the runner with the manual budget: validates and maps prices
+    (P02 AC-10) and stores them as daily snapshots (P03 AC-05)."""
     budget = _manual_budget(source)
     if budget is None:
         return EXIT_CONFIG
@@ -352,7 +352,7 @@ def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
     adapter = TcgdexMarketAdapter(CatalogService(CATALOG_AUTHORITIES), set_ids=set_ids)
     stop_event = threading.Event()
     try:
-        with writer_lock(data_dir), stop_on_signals(stop_event):  # candidates are writes
+        with writer_lock(data_dir), stop_on_signals(stop_event):
             report = Runner(SqlSourceHealthStore(engine)).run(
                 adapter,
                 client_factory=lambda: source_client(source),
