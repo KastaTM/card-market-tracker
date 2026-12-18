@@ -55,6 +55,7 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 - **New: one 401 or 403.** A run that ends `ACCESS_BLOCKED` also sets its source's `next_allowed_at` to the end of the run + 24 h. One refusal therefore stops every source on the host for 24 hours.
 - **New: two refusals on the host.** A run that ends `ACCESS_BLOCKED` disables its source (`ACCESS_BLOCKED`, `SOURCE_DISABLED`) when, before it, some source on the same host (itself included) has `last_failure_category = ACCESS_BLOCKED` with a `last_failure_at` later than every `last_success_at` on the host.
   - This is ADR-0005's "2 consecutive", counted on the host. A success of any source on the host in between resets it, as a success of the same source does today.
+  - `cmt sources enable` does not reset it: if the first run after it is refused again, the source is disabled at once. That is stricter than ADR-0005, where `enable` resets the count, and it is intended. As in ADR-0005, a later failure of the refused source with another category does reset it, because the refusals are then not consecutive.
   - It reads only columns that already exist. The disabled source then blocks the host.
 
 **The persisted gate.**
@@ -68,12 +69,12 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 - The flag carries its release time: the end of the deferral, or the time of the 403 + 24 h.
 - While `now` is before that time, any other run on that host stops before its next request.
 - The stopped sibling is logged `FAILED` / `RATE_LIMITED` with `blocked_by`, and the CLI exits 1. Its health gets what the gate would leave, plus the end of the run: only `last_finished_at` is written, as for an aborted run, so the run does not show as interrupted. There is no failure counter, and it never counts as a refusal.
-- **New runs never read the flag.** They always use the persisted gate, so a restart sees exactly what was stored.
+- **Only the persisted gate decides whether a run starts,** so a restart sees exactly what was stored. Once started, every run checks the flag before each request, its first one included. A run that starts between a refusal and its health write, or after that write failed, therefore makes no request.
 - The in-process flag covers every concurrent case: a manual writer cannot run beside `cmt run`, because of the writer lock (ADR-0006).
 
 **What the scheduler does** (OD-13 point 6, option (a)):
 - A long `Retry-After` (`RATE_LIMITED`) or an `ACCESS_BLOCKED` ends the affected job's period. It is not resumed (section 3), and its sets wait for the next due time.
-- A job's next due time that falls while its host is deferred is planned at the release time. That applies to the affected job and to the other jobs on the host, and it is the only use of the release time.
+- A job's next due time that falls while its host is deferred is planned at the release time. That applies to the affected job and to the other jobs on the host, and it is the only use of the release time. For the market, the period rule of section 2 wins: if the release falls after that day's latest start, the day is a gap and the job waits for the next day's planned time.
 - At each due time the scheduler checks a blocked host, and logs `schedule.host_blocked`.
 
 **Release:**
@@ -91,12 +92,12 @@ Eight rules, each written for the recommended options of the OD-13 section. Sect
 
 **Rule.** The guard applies to market sources with a daily limit, today `tcgdex-market`; the adapter declares it, like its ADR-0005 skip rule.
 - The **fetch day** is the UTC date on which a request is made.
-- Within one data folder, each card is requested at most once per fetch day.
+- Within one data folder, the source answers for each card at most once per fetch day. A request that got no answer (see "Never" below) may be repeated, by the ADR-0005 retries or by a resume. The only exception is the residual below.
 - On a day without interruptions, one run reads each listing once and each card once.
 
 **Progress.** Rows in `source_unit_state` under source `tcgdex-market`:
 - `card:<card id>` and `set:<set code>`, with `fingerprint` = the fetch day (`YYYY-MM-DD`) and `completed_at` = when;
-- the adapter's skip rule: a card or set whose row holds today's date, **or tomorrow's** (the clock went back), is skipped without a request. A row dated later than tomorrow is ignored, as if absent, and logged `market.guard.future_mark` at WARNING, so a clock that ran more than a day ahead cannot silence a set for days.
+- the adapter's skip rule: a card or set whose row holds today's date, **or tomorrow's** (the clock went back), is skipped without a request. A row dated later than tomorrow is ignored, as if absent, and logged `market.guard.future_mark` at WARNING, so a clock that ran more than a day ahead cannot silence a set for days. Below, "today's row" means a row dated today or tomorrow.
 
 **A card is marked once the source has answered** (HTTP 200, or 404), whatever happens after:
 - **Success:** the mark is written in the card's own transaction, together with its observations and candidate changes (INC-03-05).
@@ -177,7 +178,7 @@ A maintenance job states its own resumable reasons (section 5).
 
 **Done rule.** This replaces ADR-0006 "Done due times" and `_done()`. A period is done when either holds:
 1. **The job's own completion check passes:**
-   - market: every watchlist set has a set row for today or later;
+   - market: every watchlist set is done today, as section 2 defines it (a set row with today's or tomorrow's date; a later date is ignored with the WARNING);
    - catalog delta: `last_success_at ≥ D − jitter`, so a manual import that succeeded counts, as it did before;
    - backup: a verified daily backup stamped at or after `D − jitter` (section 5).
 2. **The period is closed:** `closed_at IS NOT NULL OR attempts >= 4` in `schedule_state` for that period.
@@ -214,9 +215,9 @@ A maintenance job states its own resumable reasons (section 5).
 **Migration.** One additive migration creates `schedule_state`. INC-03-08 adds it. If INC-03-09 merges first, INC-03-09 adds it and INC-03-08 adds none. The table is not a history table: the backup row-count check (AC-08) ignores it.
 
 **Restore rule** (OD-13 point 9, option (a); the restore runbook, INC-03-08). A restore brings back the backup's `source_health` and guard rows, so it can lift a block, a deferral or the day's guard. The Owner follows these steps:
-1. **Before restoring**, run `cmt sources status` on the current database and keep its output. The current files are then quarantined, never deleted.
-2. **After restoring, before starting the service:** if that output showed a source `DISABLED` with `ACCESS_BLOCKED`, or a `next_allowed_at` in the future, run `cmt sources disable` for every source on that host. The Owner re-enables them later with `cmt sources enable`, as a deliberate decision.
-3. **If the market ran that UTC day**, according to that output or the run log:
+1. **Before restoring**, run `cmt sources status` on the current database and keep its output. The current files are then quarantined, never deleted. If that database cannot be read, use the service log of the last 48 hours: `collector.run.failed` with `ACCESS_BLOCKED` or `RATE_LIMITED`, `system.SOURCE_DISABLED`, `schedule.host_blocked`, `schedule.deferred`, `collector.run.host_blocked` and `collector.run.deferred` for the host; `collector.run.started` for the market. Finding none of them does not prove that there is no block. Unless the log clearly settles it, treat the host as blocked in step 2 and the market as already run in step 3.
+2. **After restoring, before starting the service:** if step 1 showed, or could not rule out, a source `DISABLED` with `ACCESS_BLOCKED` or a `next_allowed_at` in the future, run `cmt sources disable` for every source on that host. The Owner re-enables them later with `cmt sources enable`, as a deliberate decision.
+3. **If the market ran that UTC day**, according to step 1:
    - make no manual market fetch that day;
    - start the service only after 00:00 UTC, or set the market schedule's `enabled = false` until then.
 
@@ -330,7 +331,7 @@ A request-free source that loses any condition, for example by downloading its f
 - **Keep blocks per source, plus a runbook rule.** Rejected: it leaves TD-019 open and fails AC-09.
 - **The first 403 disables the host at once.** Stricter, but ADR-0005 chose two consecutive refusals so that one transient 403 does not need the Owner. Offered as OD-13 point 3(b).
 - **A sibling stopped in flight counts as a refusal.** Rejected: one 403 could then disable two sources.
-- **The in-process flag without a release time, or read by new runs.** Rejected: a process that ran for days would keep a stale block that no restart would show.
+- **The in-process flag without a release time, or used to decide whether a run starts.** Rejected: a process that ran for days would keep a stale block that no restart would show.
 
 **Daily guard**
 - **`last_started_at` per source (today's `_done()`).** Rejected: one time per source, so a manual `--set` marks the whole day done.
@@ -387,7 +388,9 @@ A request-free source that loses any condition, for example by downloading its f
 
 **Accepted risks:**
 - a PC off at 13:15 UTC that starts the next morning loses that day (OD-13 point 1);
-- one card may be requested twice after a kill or a storage failure between its answer and its mark (section 2);
+- one card may be answered twice after a kill or a storage failure between its answer and its mark (section 2);
+- a catalog delta that ends `BUDGET_EXCEEDED` is resumed like any other job, so a large backlog can reach 4 × 2,000 requests in one day, still at 1 request/s or less. Each resume continues the work, because the sets already stored are skipped. Until now the rest waited for the next night;
+- a refusal whose health write failed is forgotten by a restart, because the flag lives in memory; the run then shows as interrupted and is resumed;
 - **the local clock.** ADR-0008 refuses an `observed_at` more than 10 minutes after `fetched_at`, and `fetched_at` comes from the PC clock. A PC more than 10 minutes behind therefore fails every card with `INVALID_PAYLOAD`; the cards are marked, and the day is lost. The clock check of section 2 catches only a clock behind the last health write;
 - a `Retry-After` or a 403 during the market run loses the rest of that day (OD-13 point 6);
 - the daily limit holds within one data folder only;
@@ -423,7 +426,7 @@ A request-free source that loses any condition, for example by downloading its f
   - a third source on one host;
   - a source whose requests redirect to another host.
 - **Daily guard:**
-  - any card requested twice in one UTC day within one data folder, except the residual of section 2 (a kill or storage failure between answer and mark, at most one card per attempt). That is a bug;
+  - any card answered twice in one UTC day within one data folder, except the residual of section 2 (a kill or storage failure between answer and mark, at most one card per attempt). That is a bug;
   - a watchlist above about 1,150 cards. The binding limit is the scheduled budget of 1,200 requests, which also pays for the listings and retries;
   - a market attempt still running at 00:00 UTC.
 - **Which run wins:** more than 4 market gap days in 30 on which the PC was on before 12:30 UTC and off at 13:15 UTC. OD-13 point 1(b) would have stored those days.
