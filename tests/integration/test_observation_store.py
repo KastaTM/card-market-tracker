@@ -502,6 +502,22 @@ def test_a_language_specific_price_stays_with_its_product(market: Market, en: in
     assert market.values(product(es)) == [(1, "7.00"), (2, "8.00")]
 
 
+def test_a_language_specific_price_is_compared_with_the_siblings_agnostic_one(
+    market: Market, en: int, es: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The comparison is on the logical series of `es`, which holds the price of `en`."""
+    market.append(price(product(en), 1, "10.00"))
+    before = market.rows()
+    same = price(product(es), 1, "10.00", language_agnostic=False)
+    assert market.append(same) is UNCHANGED
+    assert warnings(caplog, "observation.same_day_conflict") == []
+    other = price(product(es), 1, "11.00", language_agnostic=False)
+    assert market.append(other) is CONFLICTING
+    assert len(warnings(caplog, "observation.same_day_conflict")) == 1
+    assert (market.rows(), market.count_series()) == (before, 1)
+    assert market.values(product(es)) == [(1, "10.00")]
+
+
 @pytest.mark.parametrize("language_agnostic", [True, False])
 def test_a_candidates_history_follows_its_link(
     market: Market, en: int, es: int, language_agnostic: bool
@@ -545,6 +561,30 @@ def test_after_a_link_the_candidates_days_are_not_stored_again(
     assert [row[:2] for row in market.rows()] == [(None, waiting), (None, waiting), (en, None)]
 
 
+def test_a_candidate_linked_in_the_same_transaction_is_compared(market: Market, en: int) -> None:
+    """ADR-0008 §5, order inside the card's transaction: link, then compare and write."""
+    waiting = market.candidate()
+    for day in (1, 2):
+        market.append(price(candidate(waiting), day, "10.00"))
+    with market.uow.transaction() as repos:
+        stored = repos.candidates.get(waiting)
+        assert stored is not None
+        repos.candidates.update(
+            replace(stored, status=CandidateStatus.LINKED, linked_product_id=en)
+        )
+        outcomes = [
+            repos.observations.append(price(product(en), day, amount))
+            for day, amount in ((1, "10.00"), (2, "11.00"), (3, "12.00"))
+        ]
+    assert outcomes == [UNCHANGED, CONFLICTING, STORED]
+    assert market.rows() == [
+        (None, waiting, "2026-11-01", 1000),
+        (None, waiting, "2026-11-02", 1000),
+        (en, None, "2026-11-03", 1200),
+    ]
+    assert market.values(product(en)) == [(1, "10.00"), (2, "10.00"), (3, "12.00")]
+
+
 @pytest.mark.parametrize("status", [CandidateStatus.REJECTED, CandidateStatus.LINKED])
 def test_a_closed_candidate_gets_no_new_row(
     market: Market, en: int, status: CandidateStatus
@@ -567,6 +607,12 @@ def test_an_unknown_owner_gets_no_row(
     with pytest.raises((ValueError, IntegrityError)):
         market.append(price(owner, 1, language_agnostic=language_agnostic))
     assert (market.rows(), market.count_series()) == ([], 0)
+
+
+@pytest.mark.parametrize("owner", [candidate(9999), product(9999)], ids=["candidate", "product"])
+def test_the_history_of_an_unknown_owner_is_an_error(market: Market, owner: SeriesOwner) -> None:
+    with pytest.raises(ValueError, match="9999"):  # not an empty history
+        market.history(owner)
 
 
 def _break_sibling_invariant(
@@ -683,6 +729,27 @@ def test_a_series_mismatch_stores_nothing(
     with pytest.raises(SeriesMismatchError):
         market.append(price(owner, day, "10.00", **changes))
     assert market.history(owner) == before
+    assert (len(market.rows()), market.count_series()) == (1, 1)
+
+
+@pytest.mark.parametrize("day", [1, 2], ids=["same-day", "new-day"])
+@pytest.mark.parametrize(
+    "changes",
+    [{"currency": "USD"}, {"vat": VatBasis.INCLUDED}],
+    ids=["currency", "vat"],
+)
+def test_a_mismatch_with_a_linked_candidates_series_stores_nothing(
+    market: Market, en: int, changes: dict[str, Any], day: int
+) -> None:
+    """One currency and one VAT basis over the whole logical series, not per stored one."""
+    waiting = market.candidate()
+    market.append(price(candidate(waiting), 1, "10.00", **changes))
+    market.link(waiting, en)
+    before = market.history(product(en))
+    assert len(before) == 1
+    with pytest.raises(SeriesMismatchError):
+        market.append(price(product(en), day, "10.00"))  # EUR, VAT unknown
+    assert market.history(product(en)) == before
     assert (len(market.rows()), market.count_series()) == (1, 1)
 
 

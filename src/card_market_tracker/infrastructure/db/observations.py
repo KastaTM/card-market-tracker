@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import case, literal, or_, select, union_all
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, literal, or_, select, union_all
+from sqlalchemy.orm import Session, aliased
 
 from card_market_tracker.catalog.enums import CandidateStatus, ProductKind
 from card_market_tracker.catalog.money import Money
@@ -132,20 +132,33 @@ class SqlObservationRepository:
 
     def _siblings(self, product_id: int) -> tuple[ProductKind, tuple[int, ...]]:
         """The product and, for a single, the same card in every language."""
-        product = self._session.get(ProductRow, product_id)
-        if product is None:
-            raise ValueError(f"unknown product id: {product_id}")
-        if product.kind != ProductKind.SINGLE:
-            return ProductKind(product.kind), (product_id,)
-        ids = self._session.scalars(
-            select(ProductRow.id).where(
-                ProductRow.kind == ProductKind.SINGLE.value,
-                ProductRow.set_id == product.set_id,
-                ProductRow.number == product.number,
-                ProductRow.variant == product.variant,
+        single, sibling = ProductKind.SINGLE.value, aliased(ProductRow)
+        rows = self._session.execute(
+            select(ProductRow.kind, sibling.id)
+            .outerjoin(
+                sibling,
+                and_(
+                    ProductRow.kind == single,
+                    sibling.kind == single,
+                    sibling.set_id == ProductRow.set_id,
+                    sibling.number == ProductRow.number,
+                    sibling.variant == ProductRow.variant,
+                ),
             )
-        )
-        return ProductKind.SINGLE, tuple(ids)
+            .where(ProductRow.id == product_id)
+        ).all()
+        if not rows:
+            raise ValueError(f"unknown product id: {product_id}")
+        kind = ProductKind(rows[0][0])
+        if kind is not ProductKind.SINGLE:
+            return kind, (product_id,)
+        return kind, tuple(sibling_id for _, sibling_id in rows)
+
+    def _candidate(self, candidate_id: int) -> CandidateProductRow:
+        candidate = self._session.get(CandidateProductRow, candidate_id)
+        if candidate is None:
+            raise ValueError(f"unknown candidate id: {candidate_id}")
+        return candidate
 
     def _language_group(self, product_id: int) -> tuple[int, ...]:
         kind, group = self._siblings(product_id)
@@ -185,6 +198,7 @@ class SqlObservationRepository:
         )
         agnostic = MarketSeriesRow.language_agnostic == 1
         if owner.candidate_id is not None:
+            self._candidate(owner.candidate_id)
             by_candidate = select(literal(1).label("rank"), *columns)
             statement = union_all(
                 by_candidate.where(MarketSeriesRow.candidate_id == owner.candidate_id, *of_key)
@@ -243,9 +257,7 @@ class SqlObservationRepository:
         self, owner: SeriesOwner, key: SeriesKey, language_agnostic: bool
     ) -> None:
         if owner.candidate_id is not None:
-            candidate = self._session.get(CandidateProductRow, owner.candidate_id)
-            if candidate is None:
-                raise ValueError(f"unknown candidate id: {owner.candidate_id}")
+            candidate = self._candidate(owner.candidate_id)
             if candidate.status != CandidateStatus.OPEN:
                 raise ValueError(
                     f"candidate {candidate.id} is {candidate.status}: only an OPEN one gets prices"
@@ -261,7 +273,8 @@ class SqlObservationRepository:
     def _require_same_terms(
         observation: MarketObservation, series: Sequence[_Series], own: _Series | None
     ) -> None:
-        """One currency and VAT basis per logical series, one language scope per stored one."""
+        """One currency and VAT basis per logical series: the anomaly check compares bare minor
+        units across it. One language scope per stored series."""
         for stored in series:
             if (stored.currency, stored.vat) != (observation.currency, observation.vat):
                 raise SeriesMismatchError(

@@ -65,7 +65,7 @@ Per [ADR-0008](adr/0008-observation-storage.md). Nothing writes to it yet: `cmt 
 - **Interface** (`observations/store.py`): `ObservationRepository` (`anchors`, `history`, `append`), the stored types and `MarketUnitOfWork`, whose repositories are the catalog ones plus `observations`. `catalog/` does not import it.
 - **Tables** (migration `0007`): `market_series` (one owner, a product or a candidate, and one key: source, price type, window) and `market_snapshot` (one value per series and UTC day of `observed_at`, `WITHOUT ROWID`), plus the lookup tables `price_type` and `anomaly_reason`. Rows are only inserted.
 - **Logical series** (`infrastructure/db/observations.py`, the only code that knows the rule): the owner's own series, its language siblings' language-agnostic ones, and those of the candidates linked to them. The writer's same-day comparison, the anomaly reference and every read use it.
-- **`append`** returns `stored`, `unchanged` or `conflicting`; a stored value is never replaced. It refuses a product that is not the anchor, a candidate that is not `OPEN`, and a currency, VAT basis or language scope that differs from the stored series (`SeriesMismatchError`).
+- **`append`** returns `stored`, `unchanged` or `conflicting`; a stored value is never replaced. It refuses a product that is not the anchor and a candidate that is not `OPEN`. A currency or VAT basis that differs from any stored series of the logical one, or a language scope that differs from the owner's own series, is a `SeriesMismatchError`.
 
 ## Scheduler (P02)
 

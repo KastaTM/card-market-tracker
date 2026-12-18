@@ -41,8 +41,9 @@ class StoreOutcome(StrEnum):
 
 
 class SeriesMismatchError(ValueError):
-    """A currency, VAT basis or language scope that differs from the stored series: a
-    breaking change at the source, never a conversion and never a second series."""
+    """A breaking change at the source, never a conversion and never a second series: a
+    currency or VAT basis that differs from any stored series of the logical one, a linked
+    candidate's included, or a language scope that differs from the owner's own series."""
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,10 @@ class ObservationRepository(Protocol):
         self, owner: SeriesOwner, key: SeriesKey, first_day: date, last_day: date
     ) -> list[StoredObservation]:
         """The logical series, oldest first, both days included: one value per day, the
-        flagged ones too (ADR-0008 §5 says which stored row wins a day)."""
+        flagged ones too (ADR-0008 §5 says which stored row wins a day).
+
+        For a candidate it is the candidate's own series, whatever its status. An unknown
+        owner is a `ValueError`; a known one without prices gives an empty list."""
         ...
 
     def append(
@@ -139,9 +143,12 @@ class ObservationRepository(Protocol):
     ) -> StoreOutcome:
         """Store the value unless its logical series already holds that day.
 
-        The owner must be an `OPEN` candidate or a product; for a language-agnostic
-        price, the product must be the anchor. Raises `SeriesMismatchError` when the
-        currency, VAT basis or language scope differs from the stored series."""
+        The comparison ignores the language scope: a language-specific price is compared
+        with a language-agnostic one that already holds the day.
+
+        `ValueError`, a caller's mistake: an unknown owner, a candidate that is not `OPEN`,
+        or a language-agnostic price on a product that is not the anchor or not a single.
+        `SeriesMismatchError`: see that class."""
         ...
 
 
