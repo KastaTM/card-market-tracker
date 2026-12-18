@@ -1,4 +1,4 @@
-"""SQLAlchemy tables of the catalog (ADR-0003) and of source health (ADR-0005).
+"""SQLAlchemy tables: catalog (ADR-0003), source health (ADR-0005), observations (ADR-0008).
 
 Alembic autogenerate compares against `Base.metadata`, but it ignores `CHECK`s,
 partial-index `WHERE`s and `AUTOINCREMENT`; `test_migrated_schema_sql_matches_models`
@@ -37,6 +37,7 @@ from card_market_tracker.catalog.enums import (
 )
 from card_market_tracker.infrastructure.db.types import IsoDate, JsonObject, UtcDateTime
 from card_market_tracker.infrastructure.sources.health import DisabledReason, HealthState
+from card_market_tracker.observations.prices import VatBasis
 
 # Stable constraint names, so migrations can drop and recreate them on SQLite.
 NAMING_CONVENTION = {
@@ -161,7 +162,7 @@ class ProductRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(Text)
-    set_id: Mapped[int] = mapped_column(Integer, _reference("card_set.id"))
+    set_id: Mapped[int] = mapped_column(Integer, _reference("card_set.id"), index=True)
     language: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     release_date: Mapped[date | None] = mapped_column(IsoDate)
@@ -171,10 +172,12 @@ class ProductRow(Base):
     # Single
     number: Mapped[str | None] = mapped_column(Text)
     printed_number: Mapped[str | None] = mapped_column(Text)
-    variant: Mapped[str | None] = mapped_column(Text, _reference("single_variant.code"))
+    variant: Mapped[str | None] = mapped_column(Text, _reference("single_variant.code"), index=True)
     rarity: Mapped[str | None] = mapped_column(Text)
     # Sealed
-    product_type: Mapped[str | None] = mapped_column(Text, _reference("sealed_product_type.code"))
+    product_type: Mapped[str | None] = mapped_column(
+        Text, _reference("sealed_product_type.code"), index=True
+    )
     region: Mapped[str | None] = mapped_column(Text)
     edition: Mapped[str | None] = mapped_column(Text)
     exclusivity: Mapped[str | None] = mapped_column(Text)
@@ -208,8 +211,8 @@ class ExternalIdMappingRow(Base):
     source: Mapped[str] = mapped_column(Text)
     external_id: Mapped[str] = mapped_column(Text)
     entity_type: Mapped[str] = mapped_column(Text)
-    set_id: Mapped[int | None] = mapped_column(Integer, _reference("card_set.id"))
-    product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
+    set_id: Mapped[int | None] = mapped_column(Integer, _reference("card_set.id"), index=True)
+    product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"), index=True)
     match_method: Mapped[str] = mapped_column(Text)
     match_confidence: Mapped[int] = mapped_column(Integer)  # thousandths
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
@@ -246,7 +249,9 @@ class CandidateProductRow(Base):
     normalized_key: Mapped[str | None] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text)
-    linked_product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
+    linked_product_id: Mapped[int | None] = mapped_column(
+        Integer, _reference("product.id"), index=True
+    )
     first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
     last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
@@ -288,3 +293,85 @@ class SourceUnitStateRow(Base):
     unit_key: Mapped[str] = mapped_column(Text, primary_key=True)
     fingerprint: Mapped[str] = mapped_column(Text)
     completed_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class PriceTypeRow(Base):
+    __tablename__ = "price_type"
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
+class AnomalyReasonRow(Base):
+    __tablename__ = "anomaly_reason"
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
+class MarketSeriesRow(Base):
+    """What is priced over time: one owner and key (ADR-0008 §1). Never updated."""
+
+    __tablename__ = "market_series"
+    __table_args__ = (
+        # Plain, not partial: the owner CHECK leaves one of the two columns NULL, and SQLite
+        # never matches NULLs in a unique index.
+        UniqueConstraint("product_id", "source", "price_type", "window_days"),
+        UniqueConstraint("candidate_id", "source", "price_type", "window_days"),
+        CheckConstraint(
+            "typeof(window_days) = 'integer' AND window_days BETWEEN 0 AND 365", name="window_days"
+        ),
+        CheckConstraint("currency GLOB '[A-Z][A-Z][A-Z]'", name="currency"),
+        _one_of("vat", VatBasis),
+        CheckConstraint("language_agnostic IN (0, 1)", name="language_agnostic"),
+        CheckConstraint("(product_id IS NULL) <> (candidate_id IS NULL)", name="owner"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(Text)
+    price_type: Mapped[str] = mapped_column(Text, _reference("price_type.code"))
+    window_days: Mapped[int] = mapped_column(Integer)  # 0: the source states no window
+    currency: Mapped[str] = mapped_column(Text)
+    vat: Mapped[str] = mapped_column(Text)
+    language_agnostic: Mapped[int] = mapped_column(Integer)
+    product_id: Mapped[int | None] = mapped_column(Integer, _reference("product.id"))
+    candidate_id: Mapped[int | None] = mapped_column(Integer, _reference("candidate_product.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class MarketSnapshotRow(Base):
+    """One value of one series on one UTC day (ADR-0008 §1). Append-only.
+
+    `WITHOUT ROWID`: rows are clustered by series and day, and the key is the only index."""
+
+    __tablename__ = "market_snapshot"
+    __table_args__ = (
+        CheckConstraint("day = substr(observed_at, 1, 10)", name="day"),
+        CheckConstraint(
+            "typeof(amount_minor) = 'integer' AND amount_minor > 0", name="amount_minor"
+        ),
+        CheckConstraint(
+            "check_reference_minor IS NULL OR "
+            "(typeof(check_reference_minor) = 'integer' AND check_reference_minor > 0)",
+            name="check_reference_minor",
+        ),
+        CheckConstraint("lasting_move IN (0, 1)", name="lasting_move"),
+        # A flagged value or a lasting move always has its reference; NULL means not checked.
+        CheckConstraint(
+            "NOT (lasting_move = 1 AND anomaly_reason IS NOT NULL) AND "
+            "(check_reference_minor IS NOT NULL OR "
+            "(anomaly_reason IS NULL AND lasting_move = 0))",
+            name="verdict",
+        ),
+        {"sqlite_with_rowid": False},
+    )
+
+    series_id: Mapped[int] = mapped_column(
+        Integer, _reference("market_series.id"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(IsoDate, primary_key=True)
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    observed_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    fetched_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    anomaly_reason: Mapped[str | None] = mapped_column(Text, _reference("anomaly_reason.code"))
+    check_reference_minor: Mapped[int | None] = mapped_column(Integer)
+    lasting_move: Mapped[int] = mapped_column(Integer, server_default=text("0"))

@@ -58,6 +58,15 @@ Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-schedul
 - **Contract:** `infrastructure/sources/tcgdex/pricing.py` ([market-tcgdex-market-v1](data-contracts/market-tcgdex-market-v1.md)): `Decimal` EUR prices in cents, each tagged with a §5.5 `PriceType` (`observations/prices.py`).
 - **Adapter** (`infrastructure/sources/tcgdex/market.py`, source `tcgdex-market`, policy `continue`, one card per unit): reads each card of a set once, in the first catalog language listing it; maps each priced printing to canonical products through the TCGdex catalog's mapping (read only, every language: option A) or queues it as a candidate under `tcgdex-market` (`SET_NOT_FOUND`, `NO_MATCH`, `INCOMPLETE_KEY`, `AMBIGUOUS`); normalizes into `MarketObservation` (`observations/market.py`), kept in memory only until P3 stores observations. No price in the whole run is `EMPTY_RESULT`.
 
+## Observation store (P03)
+
+Per [ADR-0008](adr/0008-observation-storage.md). Nothing writes to it yet: `cmt market fetch` does from INC-03-05.
+
+- **Interface** (`observations/store.py`): `ObservationRepository` (`anchors`, `history`, `append`), the stored types and `MarketUnitOfWork`, whose repositories are the catalog ones plus `observations`. `catalog/` does not import it.
+- **Tables** (migration `0007`): `market_series` (one owner, a product or a candidate, and one key: source, price type, window) and `market_snapshot` (one value per series and UTC day of `observed_at`, `WITHOUT ROWID`), plus the lookup tables `price_type` and `anomaly_reason`. Rows are only inserted.
+- **Logical series** (`infrastructure/db/observations.py`, the only code that knows the rule): the owner's own series, its language siblings' language-agnostic ones, and those of the candidates linked to them. The writer's same-day comparison, the anomaly reference and every read use it.
+- **`append`** returns `stored`, `unchanged` or `conflicting`; a stored value is never replaced. It refuses a product that is not the anchor and a candidate that is not `OPEN`. A currency or VAT basis that differs from any stored series of the logical one, or a language scope that differs from the owner's own series, is a `SeriesMismatchError`.
+
 ## Scheduler (P02)
 
 Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/run.py`, loop in `infrastructure/sources/scheduler.py`).

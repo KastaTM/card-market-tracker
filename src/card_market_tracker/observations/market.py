@@ -12,6 +12,14 @@ from decimal import Decimal
 
 from card_market_tracker.observations.prices import PriceType, VatBasis
 
+MAX_WINDOW_DAYS = 365
+
+
+def check_window_days(value: int | None) -> None:
+    """None, or 1 to 365. Never 0: the store writes "no window" as 0 (ADR-0008 §1)."""
+    if value is not None and not 1 <= value <= MAX_WINDOW_DAYS:
+        raise ValueError(f"window_days is None or 1 to {MAX_WINDOW_DAYS}: {value}")
+
 
 @dataclass(frozen=True, kw_only=True)
 class MarketObservation:
@@ -32,6 +40,7 @@ class MarketObservation:
     def __post_init__(self) -> None:
         if (self.product_id is None) == (self.candidate_id is None):
             raise ValueError("an observation names exactly one of product or candidate")
+        check_window_days(self.window_days)
         if self.amount <= 0:
             raise ValueError("an observation's amount is positive")
         for moment in (self.observed_at, self.fetched_at):
