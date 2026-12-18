@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-18 |
 
 ## Context
@@ -243,6 +243,8 @@ Retail listings are stored on change, with `last_seen_at`, in P4's own listing t
 - **Referencing rows:** P4 events or P8 signals need one integer ID per snapshot (today the key is `(series_id, day)`).
 
 ## Owner decision (OD-11)
+**Decided by the Owner on 2026-12-18** ([PR #63](https://github.com/KastaTM/card-market-tracker/pull/63#issuecomment-7835993745)): every recommended option, 1(a), 2(a), 3(a), 5(a) and 6(a), and point 4 confirmed. The options below are kept as the record.
+
 Accepting this ADR decides the points below. Each has a recommendation, and the Decision is written for the recommended options, so accepting them needs no further edit. The alternatives are viable.
 
 1. **Language-agnostic prices.**
