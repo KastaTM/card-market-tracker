@@ -6,7 +6,7 @@
 | Date | 2026-12-18 |
 
 ## Context
-P02 INC-02-04 ([PR #50](https://github.com/KastaTM/card-market-tracker/pull/50)) made a catalog authority update the non-key attributes of the entities it links (TD-009, P02 AC-08). The Owner approved four rules for it on 2026-12-12 (`docs/STATUS.md`, "Proposed scope change APPROVED"; PR #50 review, "Deviations"):
+P02 INC-02-04 ([PR #50](https://github.com/KastaTM/card-market-tracker/pull/50)) made a catalog authority update the non-key attributes of the entities it links (TD-009, P02 AC-08). The Owner approved four rules for it on 2026-12-12. The approval is recorded in commit `4bb22d6` ("Proposed scope change APPROVED", then in `docs/STATUS.md`) and in the PR #50 Orchestrator review, "Deviations: recorded and Owner-approved":
 - migration `0005` adds `updated_at` to `card_set` and `product`;
 - the first language present names a TCGdex set;
 - a missing value never clears a stored one;
@@ -34,7 +34,7 @@ Accepting this ADR records six rules. They amend ADR-0003 and ADR-0004 without e
   - a single: the `SINGLE` authority that covers the product's language (`tcgdex` for `en` and `es`);
   - a sealed product: the `SEALED` authority that covers its language (`curated-sealed` for `en` and `es`).
 - Only when a record **links** to an existing entity (`LINK_EXISTING`, through ADR-0004 step 3 or step 5). Creation sets every attribute once. A record that becomes a candidate changes no catalog row.
-- Every other source never changes a catalog attribute. That includes market facets ([ADR-0007](0007-market-sources-resolve-through-authority-mappings.md)), which write no catalog row at all, and a TCGdex `ja` record, which becomes a candidate (`test_ja_tcgdex_record_becomes_candidate_and_changes_nothing`).
+- Every other source never changes a catalog attribute. That includes market facets ([ADR-0007](0007-market-sources-resolve-through-authority-mappings.md)), which write candidates but never a `card_set` or `product` row, and a TCGdex `ja` record, which becomes a candidate (`test_ja_tcgdex_record_becomes_candidate_and_changes_nothing`).
 
 ### 2. What may change (exhaustive)
 | Entity | An authority may update | Never changed by automation |
@@ -68,7 +68,7 @@ On `card_set` and `product`, `updated_at` is **the UTC time of the last change o
 - **At creation** it equals `first_seen_at` (`_set_timestamps`; `test_new_entities_have_updated_at_equal_to_first_seen_at`). Migration `0005` backfilled existing rows the same way, the `misc` sets included.
 - **It moves only on a real change.** A link whose values equal the stored ones writes nothing, so a rerun on the same data still writes no row (ADR-0004 idempotency; `test_updated_at_only_on_real_change`, `test_each_single_attribute_change_bumps_updated_at`).
 - **It is not a "last seen" time.** No catalog column says when an authority last confirmed a row. Candidates carry `last_seen_at`; products and sets do not.
-- **Storage:** nullable in SQLite only, because `ADD COLUMN` cannot add `NOT NULL` without a constant default. The application always writes it, and the domain maps a missing value to `first_seen_at`.
+- **Storage:** nullable in the schema (migration `0005` and the model in `models.py`), because SQLite's `ADD COLUMN` cannot add `NOT NULL` without a constant default. It is never null in the domain: the application always writes it, and the entity maps a missing value to `first_seen_at`.
 - `external_id_mapping.updated_at` (ADR-0003) is unchanged by this ADR. Automation never updates or re-points a mapping (ADR-0004), so it equals `created_at`.
 - `source_health.updated_at` ([ADR-0005](0005-adapter-architecture.md)) is a different column with its own meaning and is out of scope here.
 
