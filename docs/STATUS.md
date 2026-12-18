@@ -7,8 +7,8 @@ Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. 
 | INC-03-01 — Process fixes and coverage-baseline check | A | merged | [#62](https://github.com/KastaTM/card-market-tracker/pull/62) | Closed TD-012, opened TD-020 |
 | INC-03-02 — ADR-0008 snapshots, retention and anomaly rule | A | merged | [#63](https://github.com/KastaTM/card-market-tracker/pull/63) | OD-11 decided 2026-12-18; opened TD-021 |
 | INC-03-03 — ADR-0009 catalog attributes + ADR-0010 runtime amendments | A | merged | [#64](https://github.com/KastaTM/card-market-tracker/pull/64) | OD-12, OD-13 decided 2026-12-18; closed TD-016 |
-| INC-03-04 — Observation store | A | in review | [#65](https://github.com/KastaTM/card-market-tracker/pull/65) | Closes TD-008 |
-| INC-03-05 — Persist market observations | A | planned | | After INC-03-04 |
+| INC-03-04 — Observation store | A | merged | [#65](https://github.com/KastaTM/card-market-tracker/pull/65) | Closed TD-008 |
+| INC-03-05 — Persist market observations | A | in review | [#66](https://github.com/KastaTM/card-market-tracker/pull/66) | Live run of `me04` in the PR |
 | INC-03-06 — `ANOMALOUS_INPUT` check | B | planned | | After INC-03-05 |
 | INC-03-07 — Historical queries and `cmt history` | B | planned | | After INC-03-06 |
 | INC-03-08 — Backups: create, verify, rotate, schedule, restore | A | planned | | After INC-03-03, INC-03-04, OD-13 |

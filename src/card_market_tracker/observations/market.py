@@ -1,7 +1,7 @@
 """Market observations: one source price for one canonical product (context §5.5, P02 AC-10).
 
-Normalized from a market record, never persisted in P02 (storage is P3). A record that
-matched no canonical product carries the candidate it went to instead.
+Normalized from a market record and stored through `observations.store` (ADR-0008). A
+record that matched no canonical product carries the candidate it went to instead.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ class MarketObservation:
     vat: VatBasis
     observed_at: datetime  # UTC, as the source states it
     fetched_at: datetime  # UTC, when CMT read it
-    # The source prices the product across languages (Cardmarket): the same price is
-    # observed for each language's canonical product (Owner, OD-07 follow-up, 2026-12-14).
+    # The source prices the product across languages (Cardmarket): the price is stored once
+    # and read for each language's canonical product (ADR-0007, amended by ADR-0008 §4).
     language_agnostic: bool
 
     def __post_init__(self) -> None:

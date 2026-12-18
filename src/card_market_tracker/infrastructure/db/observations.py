@@ -32,6 +32,7 @@ from card_market_tracker.observations.store import (
     Anchors,
     AnomalyReason,
     AnomalyVerdict,
+    NotASingleError,
     ObservationRepository,
     SeriesKey,
     SeriesMismatchError,
@@ -64,7 +65,13 @@ class SqlObservationRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def anchors(self, products: Sequence[int], keys: Iterable[SeriesKey]) -> Anchors:
+    def anchors(
+        self,
+        products: Sequence[int],
+        keys: Iterable[SeriesKey],
+        *,
+        record: str | None = None,
+    ) -> Anchors:
         if not products:
             raise ValueError("an anchor needs at least one product")
         first = products[0]
@@ -73,7 +80,11 @@ class SqlObservationRepository:
         if mismatched:
             log.warning(
                 "observation.sibling_mismatch",
-                extra={"product_id": first, "mismatched_product_ids": list(mismatched)},
+                extra={
+                    "record": record,
+                    "product_id": first,
+                    "mismatched_product_ids": list(mismatched),
+                },
             )
         by_key = {key: self._agnostic_owner(group, key) or first for key in keys}
         return Anchors(by_key, mismatched)
@@ -163,7 +174,7 @@ class SqlObservationRepository:
     def _language_group(self, product_id: int) -> tuple[int, ...]:
         kind, group = self._siblings(product_id)
         if kind is not ProductKind.SINGLE:
-            raise ValueError(
+            raise NotASingleError(
                 f"product {product_id}: no ADR defines language-agnostic prices for {kind}"
             )
         return group
