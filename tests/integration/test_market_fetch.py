@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -20,17 +21,25 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from card_market_tracker import cli
 from card_market_tracker.catalog.entities import SealedProduct
 from card_market_tracker.catalog.enums import Language, SealedProductType
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
+from card_market_tracker.infrastructure.db.observations import SqlObservationRepository
 from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
 from card_market_tracker.infrastructure.logging import JsonFormatter
 from card_market_tracker.infrastructure.metrics import CATALOG, Counter
 from card_market_tracker.infrastructure.sources.tcgdex.market import TcgdexMarketAdapter
+from card_market_tracker.observations.market import MarketObservation
 from card_market_tracker.observations.prices import PriceType, VatBasis
-from card_market_tracker.observations.store import SeriesKey, SeriesOwner, StoredObservation
+from card_market_tracker.observations.store import (
+    SeriesKey,
+    SeriesOwner,
+    StoredObservation,
+    StoreOutcome,
+)
 from tests.integration.conftest import FakeTcgdex, _config, write_config
 
 MARKET_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "market" / "tcgdex-market"
@@ -818,6 +827,122 @@ def test_candidate_history_after_link(
         for language in ("en", "es"):
             single = product(data_dir, language, flag=flag)
             assert prices_of(data_dir, product=single) == expected(prices, DAY, NEXT_DAY)
+
+
+def test_a_linked_printing_that_stops_resolving_keeps_its_history(
+    data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
+) -> None:
+    """A new printing flag makes a linked card `AMBIGUOUS` for one day. Each day has its own
+    trend price, so a value read on the wrong day would show."""
+    last_day = "2026-12-16"
+    price_card(fake, variants=BOTH_PRINTINGS)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    assert cli.main(FETCH) == cli.EXIT_OK
+    en, es = product(data_dir, "en"), product(data_dir, "es")
+    foil = product(data_dir, "en", flag="reverse")
+    assert owners(data_dir) == {(en, None): 6, (foil, None): 6}
+    first_series, first_rows = dump(data_dir)
+
+    price_card(
+        fake, variants={**BOTH_PRINTINGS, "wPromo": True}, pricing=block(NEXT_UPDATE, trend=0.19)
+    )
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert [tuple(row) for row in candidates(data_dir)] == [
+        (f"card:me06-001:{printing}", "AMBIGUOUS", "OPEN", None) for printing in ("base", "foil")
+    ]
+    assert (adapters[-1].counts.candidates, outcomes(adapters)) == (2, (12, 0, 0))
+    waiting = candidate_id(data_dir, "card:me06-001:base")
+    next_day = {**BASE, TREND: "0.19"}
+    assert prices_of(data_dir, candidate=waiting) == expected(next_day, NEXT_DAY)
+    for single in (en, es):  # the product keeps what it had, and only that
+        assert prices_of(data_dir, product=single) == expected(BASE, DAY)
+    assert dump(data_dir)[0][:12] == first_series
+    second_rows = dump(data_dir)[1]
+    assert len(second_rows) == 24 and all(row in second_rows for row in first_rows)
+
+    price_card(fake, variants=BOTH_PRINTINGS, pricing=block(f"{last_day}T12:30:00.000Z", trend=0.2))
+    assert cli.main(FETCH) == cli.EXIT_OK
+    assert [tuple(row[2:]) for row in candidates(data_dir)] == [("LINKED", en), ("LINKED", foil)]
+    every_day = expected(BASE, DAY, NEXT_DAY, last_day)
+    every_day[TREND] = [
+        (DAY, Decimal("0.16")),
+        (NEXT_DAY, Decimal("0.19")),
+        (last_day, Decimal("0.20")),
+    ]
+    for single in (en, es):
+        assert prices_of(data_dir, product=single) == every_day
+    for language in ("en", "es"):
+        single = product(data_dir, language, flag="reverse")
+        assert prices_of(data_dir, product=single) == expected(FOIL, DAY, NEXT_DAY, last_day)
+    foil_waiting = candidate_id(data_dir, "card:me06-001:foil")
+    assert owners(data_dir) == {  # the last day joined the product's own series
+        (en, None): 12,
+        (foil, None): 12,
+        (None, waiting): 6,
+        (None, foil_waiting): 6,
+    }
+    rows = dump(data_dir)[1]
+    assert all(row in rows for row in second_rows)
+
+
+def test_a_storage_error_in_the_middle_of_a_card_ends_the_run(
+    data_dir: Path,
+    fake: FakeTcgdex,
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: list[TcgdexMarketAdapter],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not the card's fault, so the run does not go on. The write that fails is one of the
+    second card's foil prices, after its candidates were linked and other prices written."""
+    cards = ("me06-001", "me06-002", "me06-003")
+    for card in cards:
+        price_card(fake, card, variants=BOTH_PRINTINGS)
+    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: six candidates with prices
+    before = {row[0]: tuple(row) for row in candidates(data_dir)}
+    stored = dump(data_dir)[1]
+    assert (len(before), len(stored)) == (6, 36)
+    assert cli.main(IMPORT) == cli.EXIT_OK
+    for card in cards:
+        price_card(fake, card, pricing=block(NEXT_UPDATE))
+    price_card(fake, "me06-002", pricing=block(NEXT_UPDATE, avg7_holo=9.99))
+    append, written = SqlObservationRepository.append, []
+
+    def failing(
+        self: SqlObservationRepository, observation: MarketObservation, *args: Any, **kwargs: Any
+    ) -> StoreOutcome:
+        if observation.amount == Decimal("9.99"):
+            raise OperationalError("INSERT", {}, sqlite3.OperationalError("disk I/O error"))
+        written.append(observation)
+        return append(self, observation, *args, **kwargs)
+
+    monkeypatch.setattr(SqlObservationRepository, "append", failing)
+    fake.requests.clear()
+    caplog.clear()
+    created, processed = metric("observations_created_total"), metric("products_processed_total")
+    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert len(written) > 12  # the second card had written prices when it failed
+    (failed,) = events(caplog, "collector.run.failed")
+    assert (failed["outcome"], failed["error_category"]) == ("FAILED", "STORAGE_ERROR")
+    assert fake.requests == [
+        "/v2/en/sets/me06",
+        "/v2/en/cards/me06-001",
+        "/v2/en/cards/me06-002",
+    ]
+    after = {row[0]: tuple(row) for row in candidates(data_dir)}
+    for printing, flag, prices in (("base", "normal", BASE), ("foil", "reverse", FOIL)):
+        kept = product(data_dir, "en", "me06-001", flag)
+        assert after[f"card:me06-001:{printing}"][2:] == ("LINKED", kept)
+        assert prices_of(data_dir, product=kept) == expected(prices, DAY, NEXT_DAY)
+        for card in ("me06-002", "me06-003"):
+            assert after[f"card:{card}:{printing}"] == before[f"card:{card}:{printing}"]
+            assert prices_of(data_dir, product=product(data_dir, "en", card, flag)) == {}
+    rows = dump(data_dir)[1]
+    assert len(rows) == 36 + 12 and all(row in rows for row in stored)
+    counts = adapters[-1].counts
+    assert (counts.cards, counts.priced_cards, counts.prices) == (1, 1, 12)
+    assert (counts.linked, counts.candidates, outcomes(adapters)) == (2, 0, (12, 0, 0))
+    assert metric("observations_created_total") == created + 12
+    assert metric("products_processed_total") == processed + 2
 
 
 def test_a_printing_mapped_to_a_sealed_product_fails_only_its_card(

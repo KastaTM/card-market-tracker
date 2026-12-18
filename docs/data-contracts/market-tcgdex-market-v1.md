@@ -19,7 +19,7 @@ Only `id` and `pricing.cardmarket` are read; every other field of the card paylo
 | `id` | string | yes | TCGdex card id, same safety rules as [catalog-tcgdex-v1](catalog-tcgdex-v1.md) |
 | `pricing` | object | no | absent = no prices; an explicit `null` is rejected |
 | `pricing.cardmarket` | object or `null` | no | absent or `null` = the card is not listed on Cardmarket: no prices, not an error (`null` seen live on `sv06.5-095`…`099`, 2026-12-14, INC-02-06) |
-| `pricing.cardmarket.updated` | ISO-8601 datetime with offset | yes, not null | TCGdex's timestamp for the block, converted to UTC as `observed_at`. Not a verified Cardmarket refresh time: the `en` and `es` payloads of one card differ by seconds (2026-12-14). INC-02-06 adds the fetch time |
+| `pricing.cardmarket.updated` | ISO-8601 datetime with offset | yes, not null | TCGdex's timestamp for the block, converted to UTC as `observed_at`. Not a verified Cardmarket refresh time: the `en` and `es` payloads of one card differ by seconds (2026-12-14), and the cards of one set do not share it: at 19:52 UTC on 2026-12-18, 57 cards of `me04` said 10:14 and 65 said 12:30, with no pattern by number or printing. So a block can be hours older than the last refresh. CMT adds the fetch time |
 | `pricing.cardmarket.unit` | string | yes, not null | ISO 4217 (`[A-Z]{3}`) and exactly `EUR` |
 | `pricing.cardmarket.idProduct` | integer > 0 | yes, not null | Cardmarket product id; the same for every language of a card (verified on `sv03.5-001` `en`/`es`, 2026-12-14) |
 | `avg`, `low`, `trend`, `avg1`, `avg7`, `avg30` | JSON number or `null` | yes (key present) | `Decimal`, ≥ 0, finite, in cents (at most 2 decimals); `null` or `0` = no price |
@@ -37,9 +37,13 @@ Each non-null, non-zero value becomes one `MarketPrice`:
 `MarketPrice` = `card_id`, `id_product`, `printing` (`base` for the card's own printing, holo included on a holo rare; `foil` for the `-holo` keys), `price_type`, `window_days`, `amount` (`Decimal`), `currency` (`EUR`), `observed_at` (UTC), `vat` (`UNKNOWN`: no source states the VAT basis). The mapping of `avg*` to `MARKETPLACE_AVG_SOLD` follows SPIKE-02-01; Cardmarket's own field definitions were not readable (**not verified**).
 
 ## Validation and failure
-- **Rejected (`InvalidPayload`, logged as `INVALID_PAYLOAD`)**: malformed JSON or an empty object; a missing required key; `null` in `updated`, `unit` or `idProduct`, or an explicit `null` `pricing` block; an `updated` without a UTC offset; a price that is not a JSON number (a string, a boolean), is negative or not finite, has more than two decimals (so no accepted price loses precision through the JSON float), or is 10^16 EUR or more (the storable bound: minor units must fit the 64-bit integer P3 stores; any other `decimal` arithmetic failure is rejected the same way); an `updated` more than 10 minutes after CMT read the card (it would fill a day that has not happened, and a PC clock running behind shows the same way; ADR-0008 §2); a `unit` that is not ISO 4217; any unit other than `EUR` (a currency change is a schema change, never converted). The error lists field paths and error types only, never the input values.
+- **Rejected (`InvalidPayload`, logged as `INVALID_PAYLOAD`)**: malformed JSON or an empty object; a missing required key; `null` in `updated`, `unit` or `idProduct`, or an explicit `null` `pricing` block; an `updated` without a UTC offset; a price that is not a JSON number (a string, a boolean), is negative or not finite, has more than two decimals (so no accepted price loses precision through the JSON float), or is 10^16 EUR or more (the storable bound: minor units must fit the 64-bit integer P3 stores; any other `decimal` arithmetic failure is rejected the same way); a `unit` that is not ISO 4217; any unit other than `EUR` (a currency change is a schema change, never converted). The error lists field paths and error types only, never the input values.
 - **Not an error**: a card with no `pricing` block, or with `cardmarket` absent or `null` (TCGdex omits or nulls a provider when the card is not listed); a card whose prices are all `null` or `0`. Both yield no records. A whole run that yields no price at all is `EMPTY_RESULT` (the runner's zero-items rule, INC-02-06).
+- **Dated after its fetch** (`INVALID_PAYLOAD`, checked by the adapter, not the parser): `updated` more than 10 minutes after CMT read a card with at least one price. It would fill a day that has not happened; a PC clock running behind looks the same (ADR-0008 §2). The message names both times.
 - **A change of terms** (`SCHEMA_CHANGED`, [ADR-0010](../adr/0010-runtime-amendments.md) §8.4): a price whose currency or VAT basis differs from the series already stored. It fails that card only, and nothing of the card is stored.
+- **A wrong catalog mapping**, with a valid payload:
+  - the printing's first product is not a single: the card fails as `INVALID_PAYLOAD`, on every run until the mapping is corrected;
+  - another of its products is not the same card in another language: not a failure. The price is stored once, that product does not see it, and the printing is counted in `sibling_mismatches` with a WARNING.
 - **Absurd values**: below the storable bound, a positive, finite price is never rejected for its size (e.g. `9999999.99`). Flagging it `ANOMALOUS_INPUT` is P3 ([context §6.3](../context.md#63-data-quality-and-price-confidence)); this contract only keeps it exact.
 - **Pagination**: none; one request per card.
 - **Stock semantics**: none in this block (reference prices, not listings).
@@ -53,12 +57,12 @@ Each non-null, non-zero value becomes one `MarketPrice`:
 
 ## Storage (INC-03-05, ADR-0008)
 The four points this contract left open for P3 are settled:
-- **Snapshot key:** one value per series and UTC day of `updated`. A series is the product or candidate (which fixes the printing), the source, the price type and `window_days`. Within a day the stored value stays: the same amount is counted `unchanged`, another one `conflicting` with a WARNING.
+- **Snapshot key:** one value per series and UTC day of `updated`. A series is the product or candidate (which fixes the printing), the source, the price type and `window_days`. Within a day the stored value stays: the same amount is counted `unchanged`, another one `conflicting` with a WARNING. Neither is a failure. A conflict can happen with one fetch a day, when today's fetch reads a block that was stamped later on a day already stored.
 - **Language-agnostic prices:** `language_agnostic` is stored on the series. The price has one row, so it is never counted twice and never reads as language-specific.
-- **Candidate history:** prices of an unresolved printing are stored against its candidate. When the candidate is `LINKED`, its history is read as the product's, with no data moved.
+- **Candidate history:** prices of an unresolved printing are stored against its candidate. When the candidate is `LINKED`, its history is read as the product's, with no data moved. A printing that was linked and stops resolving goes to a new `OPEN` candidate with its new prices; the product keeps its earlier days, and reads the rest when that candidate links.
 - **Money:** stored in minor units through `Money`, exactly.
 
-One card is one transaction: if any of its prices is refused, nothing of the card is stored, its candidate changes included.
+One card is one transaction: if any of its prices fails, nothing of the card is stored, its candidate changes included.
 
 ## Compatibility
 Breaking (a new version, Lane A): a new required field, a type change, a currency other than EUR, a change of meaning of a price field, or reading the `tcgplayer` block. New optional keys are ignored and are not breaking. Consumers read `MarketPrice` only, never the raw block.

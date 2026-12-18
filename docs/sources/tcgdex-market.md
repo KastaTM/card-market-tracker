@@ -20,7 +20,7 @@ Fields per [context §10](../context.md#10-source-policy); Verdict from [§14.1]
 | Price types (§5.5) | `cardmarket.low` → `MARKETPLACE_LOWEST`; `trend` → `MARKETPLACE_TREND`; `avg`, `avg1`, `avg7`, `avg30` → `MARKETPLACE_AVG_SOLD` with a window (mapping proposed; Cardmarket's own definitions **not verified**). `-holo` keys are the holo / reverse-holo printing. TCGplayer block is USD (out of scope). |
 | Currency | `cardmarket.unit` = `EUR` (verified on `sv03.5-001`, `sv03.5-199`) |
 | VAT | Not stated |
-| Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z |
+| Update frequency | Daily per tcgdex.dev; sample `updated` 2026-12-12T12:30Z. Not uniform within a set: at 19:52 UTC on 2026-12-18, 57 of the 122 cards of `me04` still said 10:14 and 65 said 12:30 (cause not known: a cache or replica, or a partial refresh). A card can therefore miss a day; measuring how often, before the schedule is enabled, is proposed for INC-03-09 |
 | Storing history allowed | **Not stated** by the source; accepted as a risk by the Owner for personal, non-commercial use (OD-07, below) |
 | Coverage | Singles only (EN and ES cards carry Cardmarket `idProduct`, e.g. 733794; JP singles are separate Cardmarket products). ES and EN of a card carry the same `idProduct` and the same prices (`sv03.5-001`, checked 2026-12-14): Cardmarket prices a single across languages. No sealed. |
 

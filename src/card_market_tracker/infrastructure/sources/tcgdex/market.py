@@ -279,10 +279,13 @@ class TcgdexMarketAdapter:
             tally: Tally[str] = Tally(linked=1)
             if anchors.mismatched:
                 tally["sibling_mismatches"] += 1
-            for price, key in keys.items():
-                observed = _observation(price, fetched_at, product_id=anchors.by_key[key])
-                tally[repos.observations.append(observed)] += 1
-            return tally
+            return tally + _store(
+                repos,
+                [
+                    _observation(price, fetched_at, product_id=anchors.by_key[key])
+                    for price, key in keys.items()
+                ],
+            )
         reason = flag if isinstance(flag, CandidateReason) else self._why_unmatched(repos, set_id)
         record: dict[str, Any] = {
             "card_id": card.id,
@@ -299,11 +302,10 @@ class TcgdexMarketAdapter:
             reason=reason,
             ingestion_record=record,
         )
-        tally = Tally(candidates=1)
-        for price in prices:
-            observed = _observation(price, fetched_at, candidate_id=result.candidate_id)
-            tally[repos.observations.append(observed)] += 1
-        return tally
+        return Tally(candidates=1) + _store(
+            repos,
+            [_observation(price, fetched_at, candidate_id=result.candidate_id) for price in prices],
+        )
 
     @staticmethod
     def _products(repos: CatalogRepositories, card: Card, flag: str) -> list[int]:
@@ -326,6 +328,11 @@ class TcgdexMarketAdapter:
 
 def _key(price: MarketPrice) -> SeriesKey:
     return SeriesKey(MARKET_SOURCE, price.price_type, price.window_days)
+
+
+def _store(repos: MarketRepositories, observations: list[MarketObservation]) -> Tally[str]:
+    """The only place that writes a price, for products and candidates alike."""
+    return Tally(repos.observations.append(observation) for observation in observations)
 
 
 def _observation(
