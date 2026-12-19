@@ -289,10 +289,26 @@ def test_a_damaged_copy_never_replaces_the_good_one_of_its_day(data: Path) -> No
     assert damaged.name + ".damaged" in files(data)  # set aside, not deleted
 
 
+def test_damage_outside_the_history_is_found_in_the_previous_copy(data: Path) -> None:
+    """Its history can still be counted, so only `integrity_check` sees it."""
+    good, damaged = make(data).path, make(data, NOW + timedelta(hours=6)).path
+    with closing(sqlite3.connect(damaged)) as conn:
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'game'").fetchone()[0]
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+    with open(damaged, "r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+    assert backup._inspect(damaged).row_counts == backup._inspect(good).row_counts
+    assert make(data, NOW + DAY).removed == []
+    assert good.exists() and damaged.name + ".damaged" in files(data)
+
+
 def test_a_copy_that_is_only_busy_is_not_set_aside(
     data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first, busy, real = make(data).path, make(data, NOW + DAY).path, migrate.open_copy
+    """Nor does it take the place of the good copy of the same day."""
+    first, real = make(data).path, migrate.open_copy
+    busy = make(data, NOW + timedelta(hours=6)).path
 
     def open_copy(path: Path) -> sqlite3.Connection:
         if path == busy:
@@ -554,6 +570,19 @@ def test_backup_job_catches_up(
     assert events(caplog, "scheduler.ready")[0]["maintenance"] == ["maintenance.backup"]
     serve(data, monkeypatch, start + timedelta(hours=3), 2, SOURCES + BACKUP)
     assert files(data) == {old.name, made}
+
+
+def test_an_attempt_that_cannot_be_counted_is_a_failed_backup(
+    data: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def locked(*_args: object) -> None:
+        raise StorageLockError("write lock not acquired within 30 s")
+
+    monkeypatch.setattr(cli_run.SqlScheduleStateStore, "start_attempt", locked)
+    serve(data, monkeypatch, NOW.replace(hour=20), 1, SOURCES + BACKUP)
+    failed = events(caplog, "backup.failed")
+    assert failed and failed[0]["reason"] == "io"
+    assert "not counted" in failed[0]["error"]
 
 
 def test_a_config_without_the_backup_job_says_so(
