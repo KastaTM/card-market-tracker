@@ -117,8 +117,8 @@ class SqlObservationRepository:
                 continue
             if wanted.windows is not None and key.window_days not in wanted.windows:
                 continue
-            # The whole series, one row a day: the latest value ignores the range. The day's
-            # row is chosen first, so a flagged one leaves its day empty (ADR-0008 §5).
+            # The whole series, one row a day, because the latest value ignores the range. The
+            # day's row is chosen first, so a flagged one leaves its day empty (ADR-0008 §5).
             values = [
                 value
                 for value in self._values(logical[key], date.min, date.max)

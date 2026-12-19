@@ -422,6 +422,13 @@ def test_the_age_counts_from_the_sources_timestamp(market: Market, en: int) -> N
     }
 
 
+def test_the_age_is_negative_when_the_sources_clock_is_ahead(market: Market, en: int) -> None:
+    """A fetch accepts a price dated up to 10 minutes ahead; its age is not hidden."""
+    market.add(price(product(en), 18, observed_at=NOW + timedelta(minutes=5)))
+    (series,) = market.prices(en)
+    assert series.latest is not None and series.latest.age == -timedelta(minutes=5)
+
+
 # -- anomalies ----------------------------------------------------------------------------
 
 

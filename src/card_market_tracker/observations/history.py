@@ -42,7 +42,9 @@ class HistoryFilter:
 @dataclass(frozen=True)
 class LatestValue:
     observation: StoredObservation
-    age: timedelta  # since the source's own timestamp, not since the fetch
+    # Since the source's own timestamp, not since the fetch. Negative for a few minutes when
+    # the source's clock is ahead: a fetch accepts up to 10 minutes (ADR-0008 §2).
+    age: timedelta
 
 
 @dataclass(frozen=True)
