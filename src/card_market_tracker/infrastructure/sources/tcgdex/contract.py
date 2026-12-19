@@ -9,6 +9,7 @@ empty list where items are expected is `EMPTY_RESULT`.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import date
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
@@ -181,3 +182,16 @@ def parse_set(payload: str | bytes, *, allow_empty: bool = False) -> SetDetail:
 
 def parse_card(payload: str | bytes) -> Card:
     return validate_payload(_CARD, payload)
+
+
+_SET_CODE: TypeAdapter[str] = TypeAdapter(TcgdexId)
+
+
+def valid_set_codes(codes: Iterable[str]) -> bool:
+    """Whether every code can go into a URL path: the rules of a TCGdex ID."""
+    try:
+        for code in codes:
+            _SET_CODE.validate_python(code)
+    except ValidationError:
+        return False
+    return True

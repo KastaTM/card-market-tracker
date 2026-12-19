@@ -36,6 +36,12 @@ def sql_repositories(session: Session) -> MarketRepositories:
     )
 
 
+def read_unit_state(engine: Engine, source: str) -> dict[str, str]:
+    """Unit key -> fingerprint of a source, without the write lock."""
+    with Session(engine) as session:
+        return SqlUnitStateRepository(session).fingerprints(source)
+
+
 class SqlUnitOfWork:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine

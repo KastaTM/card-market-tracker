@@ -21,7 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import Engine
@@ -32,25 +32,40 @@ from card_market_tracker.infrastructure.db import backup, migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
 from card_market_tracker.infrastructure.db.schedule_state import SqlScheduleStateStore
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
-from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
+from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork, read_unit_state
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError, writer_lock
 from card_market_tracker.infrastructure.http import SourceClient
 from card_market_tracker.infrastructure.logging import ErrorCategory
 from card_market_tracker.infrastructure.sources.authorities import CATALOG_AUTHORITIES
 from card_market_tracker.infrastructure.sources.config import (
-    Budget,
+    DAY_SECONDS,
+    Schedule,
+    SourceConfig,
     SourcesConfig,
     SourcesConfigError,
     load_sources_config,
 )
-from card_market_tracker.infrastructure.sources.framework import Runner, stop_on_signals
+from card_market_tracker.infrastructure.sources.framework import (
+    Runner,
+    SourceAdapter,
+    stop_on_signals,
+)
+from card_market_tracker.infrastructure.sources.health import host_hold, siblings_of
 from card_market_tracker.infrastructure.sources.scheduler import (
+    STORAGE_ERRORS,
+    Ended,
     Job,
-    MaintenanceJob,
     Scheduler,
+    ended,
     record_interrupted,
 )
 from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
+from card_market_tracker.infrastructure.sources.tcgdex.contract import valid_set_codes
+from card_market_tracker.infrastructure.sources.tcgdex.market import (
+    MARKET_SOURCE,
+    TcgdexMarketAdapter,
+    missing_sets,
+)
 from card_market_tracker.normalization.catalog_service import CatalogService
 
 log = logging.getLogger(__name__)
@@ -60,54 +75,131 @@ NOT_READY_LOG_SECONDS = 300.0
 CLOCK_WAIT_SECONDS = 900.0
 
 ClientFactory = Callable[[str], SourceClient]
-RunFunction = Callable[[str, threading.Event], object]
+Clock = Callable[[], datetime]
+
+# The adapter of each source the scheduler can start, built once per run. An enabled
+# schedule for any other source is a config error.
+ADAPTERS: dict[str, Callable[[SourceConfig, Clock], SourceAdapter]] = {
+    # The delta resync, which skips unchanged sets (OD-10).
+    "tcgdex": lambda _config, _clock: TcgdexAdapter(
+        CatalogService(CATALOG_AUTHORITIES), delta=True
+    ),
+    MARKET_SOURCE: lambda config, clock: TcgdexMarketAdapter(
+        CatalogService(CATALOG_AUTHORITIES), set_ids=tuple(config.watchlist), clock=clock
+    ),
+}
 
 
-def _tcgdex_job(
-    budget: Budget, engine: Engine, runner: Runner, client: ClientFactory
-) -> RunFunction:
-    """The scheduled TCGdex catalog resync: the delta, which skips unchanged sets (OD-10)."""
+def _source_job(
+    source_id: str,
+    config: SourceConfig,
+    schedule: Schedule,
+    *,
+    engine: Engine,
+    runner: Runner,
+    client: ClientFactory,
+    clock: Clock,
+    clock_behind: Callable[[datetime], bool],
+) -> Job:
+    store, jitter = SqlSourceHealthStore(engine), timedelta(seconds=schedule.jitter_seconds)
+    hosted = (source_id, *siblings_of(source_id))
 
-    def run(run_id: str, stop_event: threading.Event) -> object:
-        adapter = TcgdexAdapter(CatalogService(CATALOG_AUTHORITIES), delta=True)
-        return runner.run(
-            adapter,
-            client_factory=lambda: client(adapter.source_id),
-            budget=budget,
+    def run(run_id: str, stop_event: threading.Event, count: Callable[[], None]) -> Ended:
+        counted = False
+
+        def on_started() -> None:
+            nonlocal counted
+            count()
+            counted = True
+
+        report = runner.run(
+            ADAPTERS[source_id](config, clock),
+            client_factory=lambda: client(source_id),
+            budget=config.budgets.scheduled,
             uow=SqlUnitOfWork(engine),
             stop_event=stop_event,
             run_id=run_id,
+            on_started=on_started,
+        )
+        return ended(report, counted)
+
+    if source_id == MARKET_SOURCE:
+        # Its period is the UTC day (ADR-0010 section 2): a run may start while its time budget
+        # still fits in the day, and only the marks of the sets say that the day is done.
+        budget = timedelta(seconds=config.budgets.scheduled.max_duration_seconds)
+        return Job(
+            source_id,
+            schedule,
+            run,
+            missing=lambda due, _now: missing_sets(
+                read_unit_state(engine, source_id), config.watchlist, due.date()
+            ),
+            latest_start=timedelta(days=1) - budget,
+            hold=lambda now: host_hold(map(store.get, hosted), now),
+            clock_behind=clock_behind,
         )
 
-    return run
+    def missing(due: datetime, _now: datetime) -> list[str]:
+        success = store.get(source_id).last_success_at
+        return [] if success is not None and success >= due - jitter else [source_id]
 
-
-# Sources the scheduler can start. An enabled schedule for any other source is a
-# config error: the market schedule ships disabled; `tcgdex-market` runs only through
-# `cmt market fetch` until the Owner decides its cadence (docs/sources/tcgdex-market.md).
-ADAPTERS: dict[str, Callable[[Budget, Engine, Runner, ClientFactory], RunFunction]] = {
-    "tcgdex": _tcgdex_job,
-}
+    return Job(
+        source_id,
+        schedule,
+        run,
+        missing=missing,
+        # ADR-0006 "First start": a source that never ran waits for its next due time.
+        waits_first=lambda _now: store.get(source_id).last_started_at is None,
+        hold=lambda now: host_hold(map(store.get, hosted), now),
+    )
 
 
 BACKUP_JOB = "maintenance.backup"  # its key in `schedule_state`; no source ID has a dot
 
 
-def _maintenance_jobs(settings: Settings, config: SourcesConfig) -> list[MaintenanceJob]:
+def _maintenance_jobs(settings: Settings, config: SourcesConfig, clock: Clock) -> list[Job]:
     task = config.maintenance.backup
     if task is None or not task.schedule.enabled:
         log.warning("schedule.disabled", extra={"job": BACKUP_JOB})  # nobody protects the history
         return []
     database, folder = database_path(settings.data_dir), settings.backups_path
+    jitter = timedelta(seconds=task.schedule.jitter_seconds)
+
+    def run(_run_id: str, _stop: threading.Event, count: Callable[[], None]) -> Ended:
+        try:
+            count()
+        except STORAGE_ERRORS as error:
+            backup.log_failure(f"attempt not counted: {error}")
+            return Ended.RESUMABLE
+        attempt = backup.run_backup(database, folder, clock())
+        return Ended.RESUMABLE if attempt.resumable else Ended.CLOSED
+
+    def missing(due: datetime, now: datetime) -> list[str]:
+        return [] if backup.completed_since(folder, due - jitter, now) else [BACKUP_JOB]
+
     return [
-        MaintenanceJob(
+        Job(
             BACKUP_JOB,
             task.schedule,
-            run=lambda _run_id, now: backup.run_backup(database, folder, now).resumable,
-            completed_since=lambda moment, now: backup.completed_since(folder, moment, now),
-            not_started=lambda error: backup.log_failure(f"attempt not counted: {error}"),
+            run,
+            missing,
+            start_delay=timedelta(minutes=15),  # the market catch-up goes first (ADR-0010 §5)
+            start_spread=timedelta(0),
         )
     ]
+
+
+def _check_market(config: SourceConfig, schedule: Schedule) -> None:
+    """The market period is one UTC day: its schedule must fit in it (ADR-0010 section 2)."""
+    if not config.watchlist or not valid_set_codes(config.watchlist):
+        raise SourcesConfigError(f"{MARKET_SOURCE}: the schedule needs a watchlist of set codes")
+    if schedule.kind != "daily" or schedule.at is None:
+        raise SourcesConfigError(f"{MARKET_SOURCE}: the schedule must be daily")
+    hours, minutes = map(int, schedule.at.split(":"))
+    due, jitter = hours * 3600 + minutes * 60, schedule.jitter_seconds
+    latest = DAY_SECONDS - config.budgets.scheduled.max_duration_seconds
+    if due - jitter < 0 or due + jitter > latest:
+        raise SourcesConfigError(f"{MARKET_SOURCE}: a run must fit in one UTC day, jitter included")
 
 
 def check_data_dir(path: Path) -> dict[str, object]:
@@ -130,6 +222,9 @@ def _load_config() -> SourcesConfig:
     )
     if unknown:
         raise SourcesConfigError(f"enabled schedule with no adapter: {unknown}")
+    market = config.sources.get(MARKET_SOURCE)
+    if market is not None and market.schedule is not None and market.schedule.enabled:
+        _check_market(market, market.schedule)
     return config
 
 
@@ -163,6 +258,13 @@ class _Startup:
         self._clock, self._monotonic, self._wait = clock, monotonic, wait
         self._clock_wait_started: float | None = None
         self._clock_expired = False
+        self._clock_floor: datetime | None = None
+
+    def clock_behind(self, now: datetime) -> bool:
+        """After `scheduler.clock_check_expired`, until the clock reaches the health time that
+        the check saw. That time is kept, not read again: the runs of this process write theirs
+        with the same wrong clock, and would hide it."""
+        return self._clock_floor is not None and now < self._clock_floor
 
     def _clock_reason(self, path: Path) -> str | None:
         if self._clock_expired:
@@ -176,7 +278,7 @@ class _Startup:
         if started is None:
             started = self._clock_wait_started = self._monotonic()
         if self._monotonic() - started >= CLOCK_WAIT_SECONDS:
-            self._clock_expired = True
+            self._clock_expired, self._clock_floor = True, latest
             log.error(
                 "scheduler.clock_check_expired",
                 extra={"now": now.isoformat(), "latest_health_write": latest.isoformat()},
@@ -278,24 +380,31 @@ def serve(
             if schedule is None or not schedule.enabled:
                 log.info("schedule.disabled", extra={"source": source_id})
                 continue
-            factory = ADAPTERS[source_id]
-            run = factory(source.budgets.scheduled, engine, runner, client_factory)
-            jobs.append(Job(source_id, schedule, run))
-        maintenance = _maintenance_jobs(settings, config)
+            jobs.append(
+                _source_job(
+                    source_id,
+                    source,
+                    schedule,
+                    engine=engine,
+                    runner=runner,
+                    client=client_factory,
+                    clock=clock,
+                    clock_behind=startup.clock_behind,
+                )
+            )
+        maintenance = _maintenance_jobs(settings, config, clock)
         scheduler = Scheduler(
-            jobs,
-            health=store.get,
+            [*jobs, *maintenance],
+            state=SqlScheduleStateStore(engine),
             max_concurrent_runs=config.scheduler.max_concurrent_runs,
             stop_event=stop,
             clock=clock,
             wait=wait,
-            maintenance=maintenance,
-            schedule_state=SqlScheduleStateStore(engine),
         )
         log.info(
             "scheduler.ready",
             extra={
-                "sources": [job.source_id for job in jobs],
+                "sources": [job.job_id for job in jobs],
                 "maintenance": [job.job_id for job in maintenance],
                 "max_concurrent_runs": config.scheduler.max_concurrent_runs,
             },

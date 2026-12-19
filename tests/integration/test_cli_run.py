@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from card_market_tracker import cli
@@ -27,7 +28,13 @@ from card_market_tracker.infrastructure.db.engine import create_db_engine, datab
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
 from card_market_tracker.infrastructure.http import SourceClient
 from card_market_tracker.infrastructure.logging import ErrorCategory
+from card_market_tracker.infrastructure.sources.framework import (
+    RunContext,
+    RunResult,
+    UnitFailurePolicy,
+)
 from card_market_tracker.infrastructure.sources.health import SourceHealth
+from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
 
 BUDGETS = """
 [sources.{id}.budgets.scheduled]
@@ -86,8 +93,27 @@ def read_health(data: Path, source: str = "tcgdex") -> SourceHealth:
         engine.dispose()
 
 
-def no_client(_source: str) -> SourceClient:
-    raise AssertionError("no request expected")
+def no_client(source: str) -> SourceClient:
+    """A client that the tests build but never use."""
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request expected")
+
+    return SourceClient(tcgdex_policy("test", source), transport=httpx.MockTransport(refuse))
+
+
+class FakeAdapter:
+    """Replaces the adapter of `tcgdex`: `behaviour(run_id)` is the whole run."""
+
+    source_id = "tcgdex"
+    on_unit_failure = UnitFailurePolicy.STOP
+
+    def __init__(self, behaviour: Callable[[str], object]) -> None:
+        self._behaviour = behaviour
+
+    def run(self, ctx: RunContext) -> RunResult:
+        self._behaviour(ctx.run_id)
+        return RunResult(items_seen=1)
 
 
 def serve(
@@ -157,10 +183,7 @@ def test_disabled_schedule_never_runs(
     )
     runs: list[str] = []
 
-    def recording_job(*_args: object) -> Callable[[str, threading.Event], object]:
-        return lambda run_id, _stop: runs.append(run_id)
-
-    monkeypatch.setitem(cli_run.ADAPTERS, "tcgdex", recording_job)
+    monkeypatch.setitem(cli_run.ADAPTERS, "tcgdex", lambda *_args: FakeAdapter(runs.append))
     stop = threading.Event()
     start = datetime.now(UTC)
     hours = iter(range(10**6))  # one fake hour per clock reading: two days pass quickly
@@ -241,13 +264,55 @@ def test_not_ready_logged_every_five_minutes_and_stoppable(
 def test_enabled_schedule_without_an_adapter_is_a_config_error(
     tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    write(tmp_path, monkeypatch, config(source="tcgdex-market"))
+    write(tmp_path, monkeypatch, config(source="pricecharting"))
     upgrade(data)
     stop = threading.Event()
     assert serve(data, stop_after(stop, 1), stop) == 0
     (not_ready,) = events(caplog, "scheduler.not_ready")
     assert not_ready["error_category"] is ErrorCategory.CONFIG_ERROR
-    assert "tcgdex-market" in not_ready["reason"]
+    assert "pricecharting" in not_ready["reason"]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({}, None),
+        ({'["me06"]': "[]"}, "watchlist"),
+        ({'["me06"]': '["../x"]'}, "watchlist"),
+        ({'kind = "daily"\nat = "13:15"': 'kind = "interval"\nevery_seconds = 3600'}, "daily"),
+        ({'"13:15"': '"23:20"'}, "one UTC day"),  # 23:20 + 15 min is after the latest start
+        ({'"13:15"': '"23:15"'}, None),
+        ({'"13:15"': '"00:10"'}, "one UTC day"),  # 00:10 - 15 min is the day before
+    ],
+)
+def test_market_schedule_must_fit_in_a_utc_day(
+    tmp_path: Path,
+    data: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: dict[str, str],
+    reason: str | None,
+) -> None:
+    """ADR-0010 section 2: the period is the UTC day, with the latest start at 23:30."""
+    market = (
+        BUDGETS.format(id="tcgdex-market").replace("= 60", "= 1800")
+        + '[sources.tcgdex-market]\nwatchlist = ["me06"]\n'
+        + '[sources.tcgdex-market.schedule]\nkind = "daily"\nat = "13:15"\n'
+        + "jitter_seconds = 900\nenabled = true\n"
+    )
+    for old, new in change.items():
+        assert old in market
+        market = market.replace(old, new)
+    write(tmp_path, monkeypatch, market)
+    upgrade(data)
+    stop = threading.Event()
+    assert serve(data, stop_after(stop, 1), stop) == 0
+    not_ready = events(caplog, "scheduler.not_ready")
+    if reason is None:
+        assert not not_ready
+    else:
+        assert reason in not_ready[0]["reason"]
+        assert not_ready[0]["error_category"] is ErrorCategory.CONFIG_ERROR
 
 
 def test_clock_behind_the_last_health_write_waits_at_most_15_minutes(
@@ -327,14 +392,11 @@ def test_forced_shutdown_exits_1_when_a_run_outlives_the_grace(
     )
     release, running = threading.Event(), threading.Event()
 
-    def blocking_job(*_args: object) -> Callable[[str, threading.Event], object]:
-        def run(_run_id: str, _stop: threading.Event) -> None:
-            running.set()
-            release.wait(10)  # ignores the stop event: a stuck run
+    def stuck(_run_id: str) -> None:
+        running.set()
+        release.wait(10)  # ignores the stop event
 
-        return run
-
-    monkeypatch.setitem(cli_run.ADAPTERS, "tcgdex", blocking_job)
+    monkeypatch.setitem(cli_run.ADAPTERS, "tcgdex", lambda *_args: FakeAdapter(stuck))
     stop = threading.Event()
 
     def wait(_seconds: float) -> bool:

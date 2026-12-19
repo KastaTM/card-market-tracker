@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from card_market_tracker.infrastructure.sources.config import (
@@ -12,6 +13,8 @@ from card_market_tracker.infrastructure.sources.config import (
     load_sources_config,
     sources_file_path,
 )
+from card_market_tracker.infrastructure.sources.health import SOURCE_HOSTS
+from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -73,12 +76,27 @@ def test_backup_at_the_od13_time() -> None:
     )
 
 
-def test_market_schedule_disabled_by_default() -> None:
-    """AC-11: every schedule other than the TCGdex catalog resync ships disabled."""
-    config = load_sources_config(ROOT / SOURCES_FILE)
-    others = {k: v.schedule for k, v in config.sources.items() if k != "tcgdex"}
-    assert others, "the market schedule is present"
-    assert all(schedule is not None and not schedule.enabled for schedule in others.values())
+def test_market_schedule_matches_owner_decision() -> None:
+    """OD-14: 6 sets, daily at 13:15 UTC ± 15 min; a full run fits in both budgets."""
+    market = load_sources_config(ROOT / SOURCES_FILE).sources["tcgdex-market"]
+    assert market.watchlist == ["me06", "me05", "me04", "30th", "sv08.5", "sv03.5"]
+    schedule = market.schedule
+    assert schedule is not None
+    assert (schedule.kind, schedule.at, schedule.jitter_seconds, schedule.enabled) == (
+        "daily",
+        "13:15",
+        900,
+        True,
+    )
+    for budget in (market.budgets.scheduled, market.budgets.manual):
+        assert budget.max_requests >= 931 + 2 * 6  # OD-14 cards, and the listings
+
+
+def test_hosts_match_the_http_policies() -> None:
+    """ADR-0010 section 1: sources that share a host are blocked together."""
+    for source, host in SOURCE_HOSTS.items():
+        assert httpx.URL(tcgdex_policy("test", source).base_url).host == host
+    assert set(load_sources_config(ROOT / SOURCES_FILE).sources) == set(SOURCE_HOSTS)
 
 
 @pytest.mark.parametrize(

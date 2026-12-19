@@ -63,11 +63,16 @@ class SqlSourceHealthStore:
         self.update(health.source_id, lambda _before: Transition(health))
 
     def update(
-        self, source_id: str, change: Callable[[SourceHealth], Transition]
+        self,
+        source_id: str,
+        change: Callable[..., Transition],
+        siblings: tuple[str, ...] = (),
     ) -> tuple[SourceHealth, Transition]:
         """Read, apply `change` and write in one `BEGIN IMMEDIATE` transaction (ADR-0002), so
-        no concurrent writer's change is lost between the read and the write. Nothing is
-        written when the health is unchanged. Returns (before, transition)."""
+        no concurrent writer's change is lost between the read and the write. `change` gets
+        the source's health and then that of each of `siblings`, read in the same transaction
+        and not written. Nothing is written when the health is unchanged. Returns (before,
+        transition)."""
         with (
             write_lock(),
             Session(self._engine.execution_options(**IMMEDIATE)) as session,
@@ -75,7 +80,14 @@ class SqlSourceHealthStore:
         ):
             row = session.get(SourceHealthRow, source_id)
             before = SourceHealth(source_id) if row is None else _to_health(row)
-            transition = change(before)
+            others = (session.get(SourceHealthRow, sibling) for sibling in siblings)
+            transition = change(
+                before,
+                *(
+                    SourceHealth(sibling) if other is None else _to_health(other)
+                    for sibling, other in zip(siblings, others, strict=True)
+                ),
+            )
             health = transition.health
             if health.source_id != source_id:
                 raise ValueError(f"health for {health.source_id!r} written as {source_id!r}")

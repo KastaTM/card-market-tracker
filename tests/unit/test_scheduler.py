@@ -1,4 +1,5 @@
-"""INC-02-07: the `cmt run` scheduling loop (ADR-0006, AC-11), on a fake clock.
+"""INC-02-07: the `cmt run` scheduling loop (ADR-0006, AC-11), on a fake clock. Periods,
+attempts and resumes (ADR-0010 section 3): `test_maintenance_job.py`.
 
 The fake `wait` advances the clock instead of sleeping, and stops the loop at a
 chosen time; runs execute on the real thread pool.
@@ -8,9 +9,11 @@ from __future__ import annotations
 
 import logging
 import random
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,14 +27,17 @@ from card_market_tracker.infrastructure.sources.health import (
     HealthState,
     SourceHealth,
     Transition,
+    host_hold,
 )
 from card_market_tracker.infrastructure.sources.scheduler import (
-    Job,
+    Ended,
     Scheduler,
+    ScheduleState,
     due_after,
     due_at_or_before,
     record_interrupted,
 )
+from card_market_tracker.infrastructure.sources.scheduler import Job as SchedulerJob
 
 START = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
 DAILY = Schedule(kind="daily", at="04:00", jitter_seconds=900, enabled=True)
@@ -64,6 +70,33 @@ class FakeTime:
         return self.stop.is_set()
 
 
+@dataclass(frozen=True)
+class Job:
+    """A source job reduced to what these tests need: every run that returns succeeds."""
+
+    source_id: str
+    schedule: Schedule
+    run: Callable[[str, threading.Event], object]
+
+
+class MemoryState:
+    def __init__(self) -> None:
+        self.rows: dict[str, ScheduleState] = {}
+
+    def get(self, job_id: str) -> ScheduleState | None:
+        return self.rows.get(job_id)
+
+    def start_attempt(self, job_id: str, due: datetime, now: datetime) -> ScheduleState:
+        row = self.rows.get(job_id)
+        attempts = row.attempts + 1 if row is not None and row.period_due_at == due else 1
+        self.rows[job_id] = ScheduleState(due, attempts, now)
+        return self.rows[job_id]
+
+    def close(self, job_id: str, due: datetime, now: datetime) -> None:
+        row = self.rows[job_id]
+        self.rows[job_id] = ScheduleState(due, row.attempts, row.last_attempt_at, now)
+
+
 def scheduler(
     jobs: list[Job],
     fake: FakeTime,
@@ -71,10 +104,35 @@ def scheduler(
     workers: int = 2,
     seed: int = 1,
 ) -> Scheduler:
+    """`last_started_at` of `health` stands for the last success too."""
     states = health or {}
+    success = {source: state.last_started_at for source, state in states.items()}
+
+    def build(job: Job) -> SchedulerJob:
+        source, jitter = job.source_id, timedelta(seconds=job.schedule.jitter_seconds)
+
+        def run(run_id: str, stop: threading.Event, count: Callable[[], None]) -> Ended:
+            count()
+            job.run(run_id, stop)
+            success[source] = fake.now
+            return Ended.CLOSED
+
+        def missing(due: datetime, _now: datetime) -> list[str]:
+            last = success.get(source)
+            return [] if last is not None and last >= due - jitter else [source]
+
+        return SchedulerJob(
+            source,
+            job.schedule,
+            run,
+            missing,
+            waits_first=lambda _now: success.get(source) is None,
+            hold=lambda now: host_hold([states.get(source, SourceHealth(source))], now),
+        )
+
     fake.sched = Scheduler(
-        jobs,
-        health=lambda source: states.get(source, SourceHealth(source)),
+        [build(job) for job in jobs],
+        state=MemoryState(),
         max_concurrent_runs=workers,
         stop_event=fake.stop,
         clock=fake.clock,
@@ -165,7 +223,7 @@ def test_missed_runs_collapse_into_one_soon_after_start() -> None:
 
 
 def test_a_due_time_started_early_is_not_repeated_after_restart() -> None:
-    """ADR-0006: done if `last_started_at >= D - jitter`, even on a negative offset."""
+    """ADR-0010 section 3: done if it succeeded at or after `D - jitter`."""
     stop = threading.Event()
     start = datetime(2026, 12, 13, 3, 55, tzinfo=UTC)
     fake = FakeTime(stop, until=start + timedelta(hours=2), start=start)
@@ -204,6 +262,13 @@ def test_global_concurrency_limit() -> None:
 
     missed = {s: SourceHealth(s, last_started_at=START - timedelta(days=1)) for s in "abc"}
     sched = scheduler([Job(s, NO_JITTER, blocking) for s in "abc"], fake, missed, workers=2)
+
+    def wait(seconds: float) -> bool:  # stays at 5 minutes: a queued run never starts after a stop
+        if fake.now < START + timedelta(minutes=5):
+            fake.now += timedelta(seconds=max(seconds, 1.0))
+        return stop.wait(0.005)
+
+    sched._wait = wait
     loop = threading.Thread(target=sched.run)
     loop.start()
     deadline = time.monotonic() + 5
@@ -212,10 +277,11 @@ def test_global_concurrency_limit() -> None:
     time.sleep(0.1)
     assert active[0] == 2  # the third run waits for a worker
     gate.set()
-    loop.join(5)
     deadline = time.monotonic() + 5
     while len(done) < 3 and time.monotonic() < deadline:
         time.sleep(0.01)
+    stop.set()
+    loop.join(5)
     assert sched.close(5)
     assert (peak[0], len(done)) == (2, 3)
 
@@ -306,6 +372,30 @@ def test_a_crashing_job_is_logged_and_does_not_stop_the_loop(
     assert sched.close(5)
     (crashed,) = events(caplog, "schedule.run.crashed")
     assert crashed["error_category"] is ErrorCategory.INTERNAL_ERROR
+
+
+def test_a_health_read_that_fails_at_start_up_does_not_end_the_loop(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The PC has no restart policy: a locked database must not leave it without a service."""
+    stop = threading.Event()
+    fake = FakeTime(stop, until=START + timedelta(hours=1))
+
+    def locked(_now: datetime) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    job = SchedulerJob("src", DAILY, lambda *_: Ended.CLOSED, lambda *_: [], waits_first=locked)
+    fake.sched = Scheduler(
+        [job],
+        state=MemoryState(),
+        max_concurrent_runs=1,
+        stop_event=stop,
+        clock=fake.clock,
+        wait=fake.wait,
+    )
+    fake.sched.run()
+    assert fake.sched.close(5)
+    assert events(caplog, "schedule.state_failed")
 
 
 def test_metrics_snapshot_logged(caplog: pytest.LogCaptureFixture) -> None:
