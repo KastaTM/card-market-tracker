@@ -32,6 +32,17 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert settings.telegram_chat_id == 42
 
 
+def test_backups_go_beside_the_data_unless_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CMT_DATA_DIR", str(tmp_path))
+    assert load_settings().backups_path == tmp_path / "backups"
+    monkeypatch.setenv("CMT_BACKUP_DIR", " ")  # blank is unset, not the working directory
+    assert load_settings().backups_path == tmp_path / "backups"
+    monkeypatch.setenv("CMT_BACKUP_DIR", str(tmp_path / "other"))
+    assert load_settings().backups_path == tmp_path / "other"
+
+
 def test_reads_dotenv_in_working_directory(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("CMT_LOG_LEVEL=WARNING\n", encoding="utf-8")
     assert load_settings().log_level == "WARNING"

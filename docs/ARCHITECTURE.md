@@ -43,7 +43,7 @@ Closed enum `ErrorCategory` in `src/card_market_tracker/infrastructure/logging.p
 
 Per [ADR-0005](adr/0005-adapter-architecture.md) and [ADR-0006](adr/0006-scheduling.md).
 
-- **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, the schedules, and the `[scheduler]` table. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
+- **Configuration:** `config/sources.toml` (`CMT_SOURCES_FILE` overrides the path) holds per-source budgets, scheduled and manual, the schedules, the backup schedule (`[maintenance.backup.schedule]`), and the `[scheduler]` table. It is validated by `infrastructure/sources/config.py`; a missing or invalid file is `CONFIG_ERROR`, exit 2, before any request. The image ships it (`COPY config/`).
 - **Framework** (`infrastructure/sources/framework.py`): a `SourceAdapter` returns a `RunResult` from `run(ctx)`. `Runner.run` gates on health (`DISABLED` → `SKIPPED_DISABLED`, no client built), writes `last_started_at`, calls the adapter inside `try/except`, classifies the outcome (`RunOutcome`: `SUCCEEDED`, `FAILED`, `SKIPPED_DISABLED`, `ABORTED_SHUTDOWN`), records health in its own transaction and always returns. Zero `items_seen` is `EMPTY_RESULT`. `ctx.unit(name)` contains unit-scoped failures (`INVALID_PAYLOAD`, `SCHEMA_CHANGED`, `EMPTY_RESULT`) under the adapter's `continue` or `stop` policy; every other category ends the run. The run log nests the adapter's counts under `counts`. `stop_on_signals` makes SIGINT and SIGTERM set the run's stop event, so a manual run ends `ABORTED_SHUTDOWN` and is still recorded.
 - **Requests** (`infrastructure/sources/budget.py`): the runner wraps each run's `SourceClient` in a `BudgetedClient`. At most 3 attempts per request, only for network errors, 429 and 5xx; delay `2 s * 2^(n-1) * U(0.5, 1.0)` from the run's seeded random source; a `Retry-After` (seconds or HTTP date) longer than that replaces it. A `Retry-After` over 300 s or over the time left ends the run `RATE_LIMITED` and sets `next_allowed_at = now + min(Retry-After, 24 h)`; until then the runner refuses the source (`RATE_LIMITED`, no request, health unchanged). The request budget (every attempt and redirect hop) and the time budget (monotonic) are checked before each attempt and by `ctx.check_stop()`; a spent budget is `BUDGET_EXCEEDED`. Every wait (backoff, `Retry-After`, minimum interval) is on the run's stop event.
 - **Source client limits** (`infrastructure/http.py`): a 30 s total deadline per request, redirects and body read included; clients of one host share one minimum-interval limiter (`HOST_LIMITER`).
@@ -77,12 +77,23 @@ Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/r
 - **Planning:** `daily` (`at`, UTC) or `interval` (anchored at 2026-01-01 00:00 UTC) due times, plus a fresh uniform offset in `[-jitter, +jitter]`. A due time is done once a run started at or after `due - jitter`. Missed due times collapse into one run 60 s after start-up plus `[0, +jitter]`; a source that never ran waits for its next due time. A source with `next_allowed_at` in the future is deferred to it (`schedule.deferred`).
 - **Loop:** the main thread wakes at least every 60 s and recomputes from the wall clock; runs execute in a thread pool of `max_concurrent_runs` (default 2); a source still running when it comes due again is skipped (`schedule.skipped_overlap` with the running `run_id`). Each run goes through the `Runner` with the scheduled budget; the TCGdex job is the delta resync.
 - **Shutdown:** SIGTERM or SIGINT sets the stop event that every run checks; queued runs are cancelled; running ones get `shutdown_grace_seconds` (35 s), then exit 0 (`scheduler.stopped`), or `scheduler.shutdown.forced` and `os._exit(1)`. Compose `stop_grace_period` is 45 s.
+- **Maintenance jobs** ([ADR-0010](adr/0010-runtime-amendments.md) sections 3 to 5), today only `maintenance.backup`: no source, no health row, no request, but a worker slot and the overlap rule. A period runs from a due time minus jitter to the next one and takes at most 4 attempts, counted in `schedule_state` (migration `0008`) when they start, so a restart cannot reset them. Resumes come 10, 30 and 90 minutes after a failure worth repeating; any other outcome closes the period. At start-up a missing backup runs 15 minutes later, on any day. Source jobs keep the ADR-0006 rules above until INC-03-09.
 - **Runbook:** [`runbooks/scheduler.md`](runbooks/scheduler.md) (first deployment, writes while the service runs).
 
 ## Persistence
 
 - SQLite per [ADR-0002](adr/0002-sqlite-wal-for-mvp.md): `infrastructure/db/engine.py` applies the PRAGMAs on every connection; writers that read first use `BEGIN IMMEDIATE` (`execution_options(**IMMEDIATE)`).
 - Schema changes only through Alembic (`infrastructure/db/migrations/`). Models in `infrastructure/db/models.py`, repositories in `repositories.py`, `SqlUnitOfWork` in `unit_of_work.py`.
+
+## Backups (P03)
+
+`infrastructure/db/backup.py`, per [ADR-0010](adr/0010-runtime-amendments.md) section 5; used by the daily job and by `cmt backup`. Folder: `CMT_BACKUP_DIR`, by default `<data dir>/backups`; one folder per database.
+
+- **Create:** online backup API to a `.tmp` file, `integrity_check`, row counts of `market_series` and `market_snapshot` not below those of the newest backup that still passes its own `integrity_check` (a damaged one is renamed to `*.damaged`), atomic rename, then rotation. Any failure deletes only its own `.tmp` file and logs `backup.failed` with a `reason` (`io`, `integrity_check`, `history_shrank`, `internal`).
+- **Rotation** (`copies_to_delete`, a pure function of the file names): 7 daily, 4 weekly, 6 monthly and 3 pre-migration copies, counted by UTC day and never by age; today's copies all stay until the day is over. Unknown file names are never touched.
+- **After a restore** the Owner creates the marker file `history-reset`: the next backup accepts fewer rows, logs `backup.history_reset`, removes the marker and rotates nothing.
+- **Lock:** `cmt.backup.lock` in the backup folder, taken by every command and job that adds or deletes copies, `cmt db upgrade` included. The writer lock is not needed, because nothing here writes the database.
+- **Runbook:** [`runbooks/backup-restore.md`](runbooks/backup-restore.md) (restore steps, log events).
 
 ## CLI
 
@@ -93,6 +104,8 @@ Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/r
 | `cmt healthcheck` | JSON health status | 0 healthy, 1 unhealthy, 2 config |
 | `cmt db upgrade` | backs up an existing database, checks it, migrates to head; holds the writer lock | 0, 1 `STORAGE_ERROR` |
 | `cmt db current` | prints the current revision | 0, 1 |
+| `cmt backup create` | makes a verified backup, then rotates the old ones; works while the service runs | 0, 1 `STORAGE_ERROR` (or `INTERNAL_ERROR`) |
+| `cmt backup verify <file>` | checks a copy (`integrity_check`, a CMT revision, row counts) without changing it or its folder | 0, 1 `STORAGE_ERROR` |
 | `cmt catalog import --source tcgdex [--set <id>]` | imports sets and singles (`en`, `es`) through the adapter framework with the manual budget of `config/sources.toml`; needs a database at head | 0; 1 with the failure's `error_category` (`RATE_LIMITED` while `next_allowed_at` is ahead), when the source is `DISABLED`, or on Ctrl-C/SIGTERM (`ABORTED_SHUTDOWN`); 2 on a missing or invalid sources file |
 | `cmt catalog import --source curated-sealed` | imports the sealed products of `<data dir>/catalog/sealed/*.json` ([contract](data-contracts/catalog-sealed-curated-v1.md)); import the TCGdex sets first | 0, 1 with the failure's `error_category`, 2 with `--set` |
 | `cmt market fetch --source tcgdex-market [--set <code>]` | fetches, validates and maps market prices (without `--set`: the source's `watchlist`) with the manual budget, and stores one value per price and day; unmatched printings go to the review queue with their prices; holds the writer lock | 0; 1 with the failure's `error_category` (`EMPTY_RESULT` when no price at all); 2 `CONFIG_ERROR` |

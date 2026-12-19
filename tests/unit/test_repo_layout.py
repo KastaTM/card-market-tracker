@@ -8,6 +8,8 @@ from pathlib import Path
 import gates
 import pytest
 
+from card_market_tracker.infrastructure.db.backup import RESET_MARKER
+
 ROOT = Path(__file__).resolve().parents[2]
 
 AC02_FILES = (
@@ -133,10 +135,15 @@ def test_threat_model_links_resolve() -> None:
         assert (model.parent / link).resolve().exists(), link
 
 
-def test_backup_runbook_is_a_complete_draft() -> None:
+def test_backup_runbook_is_complete() -> None:
     text = _read("docs/runbooks/backup-restore.md")
-    assert "DRAFT — drill in P3" in text
+    assert "PI-1 pending" in text.split("\n## ")[0] and "DRAFT" not in text
     for needle in ("online backup", "WAL", "SSD", "Rotation", "Restore", "PRAGMA integrity_check"):
+        assert needle in text, needle
+    # P03 AC-08 and ADR-0010 section 4: real commands, the reset and the restore rule.
+    for needle in ("cmt backup create", "cmt backup verify", "cmt sources status", "48 hours"):
+        assert needle in text, needle
+    for needle in ("quarantine", RESET_MARKER, "cmt sources disable tcgdex-market"):
         assert needle in text, needle
     assert "- [ ]" in text  # drill checklist
 

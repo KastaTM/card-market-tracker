@@ -1,4 +1,5 @@
-"""`config/sources.toml`: per-source budgets and schedules (ADR-0005 budgets, ADR-0006).
+"""`config/sources.toml`: per-source budgets and schedules (ADR-0005 budgets, ADR-0006), and
+the schedule of the backup job (ADR-0010).
 
 One file is the single source of truth for the CLI and the scheduler; the source
 documents only describe it. Resolved against the working directory (the repo root
@@ -78,8 +79,19 @@ class SchedulerConfig(_Strict):
     shutdown_grace_seconds: Annotated[int, Field(gt=0)] = 35
 
 
+class MaintenanceTask(_Strict):
+    schedule: Schedule
+
+
+class MaintenanceConfig(_Strict):
+    """Scheduled jobs that are not sources (ADR-0010 section 5). Only `cmt run` reads them."""
+
+    backup: MaintenanceTask | None = None
+
+
 class SourcesConfig(_Strict):
     scheduler: SchedulerConfig = SchedulerConfig()
+    maintenance: MaintenanceConfig = MaintenanceConfig()
     sources: Annotated[dict[str, SourceConfig], Field(min_length=1)]
 
     @model_validator(mode="after")

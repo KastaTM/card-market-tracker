@@ -19,7 +19,7 @@ Check with `docker compose logs cmt`: `scheduler.ready` once the start-up checks
 2. `docker compose run --rm cmt cmt …`
 3. `docker compose start`
 
-Read-only commands (`cmt sources status`, `cmt history show`, `cmt healthcheck`) work with `docker compose exec cmt cmt …`.
+Read-only commands (`cmt sources status`, `cmt history show`, `cmt healthcheck`) and the backup commands (`cmt backup create|verify`) work with `docker compose exec cmt cmt …`.
 
 ## `scheduler.not_ready` in the logs
 The service never exits on a failed start-up check. It logs `scheduler.not_ready` at ERROR every 5 minutes with the reason and rechecks every 60 s. Fix the cause from outside:
@@ -36,3 +36,5 @@ The service never exits on a failed start-up check. It logs `scheduler.not_ready
 
 ## After a crash or power cut
 A run that started and never finished is recorded `FAILED` / `INTERNAL_ERROR` with reason `interrupted` (`scheduler.run.interrupted`) and is not repeated before its next due time. Missed due times collapse into one run about a minute after start-up.
+
+The daily backup is different ([ADR-0010](../adr/0010-runtime-amendments.md) sections 3 and 5): an interrupted one runs again 15 minutes after start-up, with at most 4 attempts per period, counted in `schedule_state`. A period closed by a failed integrity check or a shrunk history is not tried again before the next due time, not even after a restart. Its log events are in the [backup runbook](backup-restore.md).

@@ -6,6 +6,14 @@
 max_concurrent_runs = 2        # ADR-0006 default; at most 4
 shutdown_grace_seconds = 35    # above the 30 s request deadline; compose stop_grace_period 45s
 
+# Daily backup (OD-13, ADR-0010 section 5): after the 13:15 market run, so each copy holds
+# that day's prices; a missed one runs 15 min after start-up. The folder is CMT_BACKUP_DIR.
+[maintenance.backup.schedule]
+kind = "daily"
+at = "16:00"
+jitter_seconds = 900
+enabled = true
+
 # TCGdex catalog: delta resync (scheduled) and full import (manual, `cmt catalog import`).
 [sources.tcgdex.budgets.scheduled]
 max_requests = 2000

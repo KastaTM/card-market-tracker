@@ -61,6 +61,18 @@ def test_tcgdex_resync_at_the_od10_cadence() -> None:
     )
 
 
+def test_backup_at_the_od13_time() -> None:
+    task = load_sources_config(ROOT / SOURCES_FILE).maintenance.backup
+    assert task is not None
+    schedule = task.schedule
+    assert (schedule.kind, schedule.at, schedule.jitter_seconds, schedule.enabled) == (
+        "daily",
+        "16:00",
+        900,
+        True,
+    )
+
+
 def test_market_schedule_disabled_by_default() -> None:
     """AC-11: every schedule other than the TCGdex catalog resync ships disabled."""
     config = load_sources_config(ROOT / SOURCES_FILE)
@@ -117,6 +129,8 @@ def test_missing_file_is_config_error(tmp_path: Path) -> None:
         "jitter_seconds = 0\nenabled = true\n",
         VALID + '\n[sources.tcgdex.schedule]\nkind = "daily"\nevery_seconds = 900\n'
         "jitter_seconds = 0\nenabled = true\n",  # daily needs `at`, not `every_seconds`
+        VALID + '\n[maintenance.backups.schedule]\nkind = "daily"\nat = "16:00"\n'
+        "jitter_seconds = 0\nenabled = true\n",  # a misspelt job is not silently no backup
     ],
 )
 def test_invalid_file_is_config_error(tmp_path: Path, text: str) -> None:

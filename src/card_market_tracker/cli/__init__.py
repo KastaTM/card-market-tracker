@@ -1,6 +1,7 @@
 """`cmt` command line: `--version`, `healthcheck` (P00 AC-11), `db upgrade` / `db current`,
 `catalog import` (P01 AC-13), `sources status|enable|disable` (P02 AC-07, ADR-0005),
-`run`, the long-running scheduler (P02 AC-11, ADR-0006; `cli/run.py`).
+`backup create|verify` (P03 AC-08), `run`, the long-running scheduler (P02 AC-11,
+ADR-0006; `cli/run.py`).
 
 Exit codes: 0 ok, 1 unhealthy or failed, 2 configuration or usage error.
 """
@@ -27,7 +28,7 @@ from card_market_tracker.catalog.money import Money
 from card_market_tracker.cli import run
 from card_market_tracker.cli.run import check_data_dir
 from card_market_tracker.infrastructure.config import Settings, load_settings
-from card_market_tracker.infrastructure.db import migrate
+from card_market_tracker.infrastructure.db import backup, migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
 from card_market_tracker.infrastructure.db.observations import read_history
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
@@ -92,6 +93,11 @@ def _parser() -> argparse.ArgumentParser:
     db_commands = db.add_subparsers(dest="db_command")
     db_commands.add_parser("upgrade", help="back up an existing database, then migrate to head")
     db_commands.add_parser("current", help="print the current migration revision")
+    backups = commands.add_parser("backup", help="backups of the database")
+    backup_commands = backups.add_subparsers(dest="backup_command")
+    backup_commands.add_parser("create", help="make a verified backup, then rotate the old ones")
+    verify = backup_commands.add_parser("verify", help="check a backup file; changes nothing")
+    verify.add_argument("file", type=Path)
     catalog = commands.add_parser("catalog", help="canonical catalog")
     catalog_commands = catalog.add_subparsers(dest="catalog_command")
     importer = catalog_commands.add_parser("import", help="import catalog entries from a source")
@@ -182,6 +188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if (
         args.command is None
         or (args.command == "db" and args.db_command is None)
+        or (args.command == "backup" and args.backup_command is None)
         or (args.command == "catalog" and args.catalog_command is None)
         or (args.command == "sources" and args.sources_command is None)
         or (args.command == "market" and args.market_command is None)
@@ -230,7 +237,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
     )
     if args.command == "db":
-        return _db(args.db_command, settings.data_dir)
+        return _db(args.db_command, settings)
+    if args.command == "backup":
+        if args.backup_command == "create":
+            return _backup_create(settings)
+        return _backup_verify(args.file)
     if args.command == "catalog":
         return _catalog_import(args.source, args.set_id, settings.data_dir)
     if args.command == "sources":
@@ -244,7 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return _healthcheck(settings, run_id)
 
 
-def _db(subcommand: str, data_dir: Path) -> int:
+def _db(subcommand: str, settings: Settings) -> int:
+    data_dir, folder = settings.data_dir, settings.backups_path
     path = database_path(data_dir)
     try:
         if subcommand == "current":
@@ -253,10 +265,11 @@ def _db(subcommand: str, data_dir: Path) -> int:
         if not data_dir.is_dir():
             raise OSError(f"data dir {data_dir} is missing or not a directory")
         with writer_lock(data_dir):
-            backup = None
+            copy = None
             if path.exists() and path.stat().st_size > 0:
-                backup = migrate.backup_database(path, data_dir / "backups")
-                log.info("db.backup.completed", extra={"backup": str(backup)})
+                with backup.backup_lock(folder):  # rotation deletes pre-migration copies
+                    copy = migrate.backup_database(path, folder)
+                log.info("db.backup.completed", extra={"backup": str(copy)})
             engine = create_db_engine(path)
             try:
                 migrate.upgrade(engine)
@@ -277,7 +290,44 @@ def _db(subcommand: str, data_dir: Path) -> int:
         )
         return EXIT_UNHEALTHY
     log.info("db.upgrade.completed", extra={"revision": revision})
-    print(json.dumps({"status": "ok", "revision": revision, "backup": backup and str(backup)}))
+    print(json.dumps({"status": "ok", "revision": revision, "backup": copy and str(copy)}))
+    return EXIT_OK
+
+
+def _backup_create(settings: Settings) -> int:
+    """Takes the backup lock, not the writer lock: it works while `cmt run` runs."""
+    database = database_path(settings.data_dir)
+    result = backup.run_backup(database, settings.backups_path, datetime.now(UTC)).result
+    if result is None:
+        return EXIT_UNHEALTHY
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "file": str(result.path),
+                "size_bytes": result.size_bytes,
+                "row_counts": result.row_counts,
+                "removed": result.removed,
+            }
+        )
+    )
+    return EXIT_OK
+
+
+def _backup_verify(path: Path) -> int:
+    try:
+        info = backup.verify_copy(path)
+    except (migrate.BackupError, sqlite3.Error, OSError) as exc:
+        log.error(
+            "backup.verify.failed",
+            extra={
+                "error_category": ErrorCategory.STORAGE_ERROR,
+                "file": str(path),
+                "error": str(exc),
+            },
+        )
+        return EXIT_UNHEALTHY
+    print(json.dumps({"status": "ok", "file": str(path), **asdict(info)}))
     return EXIT_OK
 
 

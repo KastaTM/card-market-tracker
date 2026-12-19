@@ -28,8 +28,9 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from card_market_tracker.infrastructure.config import Settings
-from card_market_tracker.infrastructure.db import migrate
+from card_market_tracker.infrastructure.db import backup, migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
+from card_market_tracker.infrastructure.db.schedule_state import SqlScheduleStateStore
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
 from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError, writer_lock
@@ -43,7 +44,12 @@ from card_market_tracker.infrastructure.sources.config import (
     load_sources_config,
 )
 from card_market_tracker.infrastructure.sources.framework import Runner, stop_on_signals
-from card_market_tracker.infrastructure.sources.scheduler import Job, Scheduler, record_interrupted
+from card_market_tracker.infrastructure.sources.scheduler import (
+    Job,
+    MaintenanceJob,
+    Scheduler,
+    record_interrupted,
+)
 from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
 from card_market_tracker.normalization.catalog_service import CatalogService
 
@@ -82,6 +88,26 @@ def _tcgdex_job(
 ADAPTERS: dict[str, Callable[[Budget, Engine, Runner, ClientFactory], RunFunction]] = {
     "tcgdex": _tcgdex_job,
 }
+
+
+BACKUP_JOB = "maintenance.backup"  # its key in `schedule_state`; no source ID has a dot
+
+
+def _maintenance_jobs(settings: Settings, config: SourcesConfig) -> list[MaintenanceJob]:
+    task = config.maintenance.backup
+    if task is None or not task.schedule.enabled:
+        log.warning("schedule.disabled", extra={"job": BACKUP_JOB})  # nobody protects the history
+        return []
+    database, folder = database_path(settings.data_dir), settings.backups_path
+    return [
+        MaintenanceJob(
+            BACKUP_JOB,
+            task.schedule,
+            run=lambda _run_id, now: backup.run_backup(database, folder, now).resumable,
+            completed_since=lambda moment, now: backup.completed_since(folder, moment, now),
+            not_started=lambda error: backup.log_failure(f"attempt not counted: {error}"),
+        )
+    ]
 
 
 def check_data_dir(path: Path) -> dict[str, object]:
@@ -255,6 +281,7 @@ def serve(
             factory = ADAPTERS[source_id]
             run = factory(source.budgets.scheduled, engine, runner, client_factory)
             jobs.append(Job(source_id, schedule, run))
+        maintenance = _maintenance_jobs(settings, config)
         scheduler = Scheduler(
             jobs,
             health=store.get,
@@ -262,11 +289,14 @@ def serve(
             stop_event=stop,
             clock=clock,
             wait=wait,
+            maintenance=maintenance,
+            schedule_state=SqlScheduleStateStore(engine),
         )
         log.info(
             "scheduler.ready",
             extra={
                 "sources": [job.source_id for job in jobs],
+                "maintenance": [job.job_id for job in maintenance],
                 "max_concurrent_runs": config.scheduler.max_concurrent_runs,
             },
         )
