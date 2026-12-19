@@ -46,6 +46,10 @@ class SeriesMismatchError(ValueError):
     candidate's included, or a language scope that differs from the owner's own series."""
 
 
+class UnknownProductError(ValueError):
+    """No canonical product has this ID."""
+
+
 class NotASingleError(ValueError):
     """A language-agnostic price on a product that is not a single: no ADR defines which
     sealed products are the same one in another language."""

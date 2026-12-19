@@ -2,19 +2,23 @@
 
 The only code that knows how a logical series maps to stored rows: the writer's same-day
 comparison, the anomaly reference and every read go through `_stored_series` and
-`history`, so the rule of ADR-0008 §5 exists once. The session and its transaction
+`_values`, so the rule of ADR-0008 §5 exists once. The session and its transaction
 belong to the caller. Series and snapshots are only ever inserted.
+
+Clients that only read use `read_history`, which takes no lock (P03 AC-07).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, case, literal, or_, select, union_all
+from sqlalchemy import ColumnElement, Engine, and_, case, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased
 
 from card_market_tracker.catalog.enums import CandidateStatus, ProductKind
@@ -25,8 +29,14 @@ from card_market_tracker.infrastructure.db.models import (
     MarketSnapshotRow,
     ProductRow,
 )
+from card_market_tracker.observations.history import (
+    HistoryFilter,
+    LatestValue,
+    PriceHistory,
+    ProductSeries,
+)
 from card_market_tracker.observations.market import MarketObservation
-from card_market_tracker.observations.prices import VatBasis
+from card_market_tracker.observations.prices import PriceType, VatBasis
 from card_market_tracker.observations.store import (
     Anchors,
     AnomalyReason,
@@ -38,6 +48,7 @@ from card_market_tracker.observations.store import (
     SeriesOwner,
     StoredObservation,
     StoreOutcome,
+    UnknownProductError,
 )
 
 log = logging.getLogger(__name__)
@@ -54,6 +65,7 @@ class _Series:
 
     rank: int
     id: int
+    key: SeriesKey
     owner: SeriesOwner
     currency: str
     vat: VatBasis
@@ -91,7 +103,32 @@ class SqlObservationRepository:
     def history(
         self, owner: SeriesOwner, key: SeriesKey, first_day: date, last_day: date
     ) -> list[StoredObservation]:
-        return self._values(self._stored_series(owner, key), key, first_day, last_day)
+        return self._values(self._stored_series(owner, key), first_day, last_day)
+
+    def prices(self, product_id: int, wanted: HistoryFilter, now: datetime) -> list[ProductSeries]:
+        logical: dict[SeriesKey, list[_Series]] = defaultdict(list)
+        for series in self._stored_series(SeriesOwner(product_id=product_id)):
+            logical[series.key].append(series)
+        found = []
+        for key in sorted(logical, key=lambda k: (k.source, k.price_type, _window(k))):
+            if wanted.source not in (None, key.source):
+                continue
+            if wanted.price_type not in (None, key.price_type):
+                continue
+            if wanted.windows is not None and key.window_days not in wanted.windows:
+                continue
+            # The whole series, one row a day, because the latest value ignores the range. The
+            # day's row is chosen first, so a flagged one leaves its day empty (ADR-0008 §5).
+            values = [
+                value
+                for value in self._values(logical[key], date.min, date.max)
+                if wanted.include_anomalies or value.verdict.reason is None
+            ]
+            latest = LatestValue(values[-1], now - values[-1].observed_at) if values else None
+            first, last = wanted.first_day or date.min, wanted.last_day or date.max
+            inside = tuple(value for value in values if first <= value.day <= last)
+            found.append(ProductSeries(key, inside, latest))
+        return found
 
     def append(self, observation: MarketObservation, verdict: AnomalyVerdict) -> StoreOutcome:
         owner = SeriesOwner(
@@ -105,7 +142,7 @@ class SqlObservationRepository:
         self._require_same_terms(observation, series, own)
 
         day = observation.observed_at.date()
-        stored = self._values(series, key, day, day)
+        stored = self._values(series, day, day)
         if stored:
             if stored[0].money == money:
                 return StoreOutcome.UNCHANGED
@@ -156,7 +193,7 @@ class SqlObservationRepository:
             .where(ProductRow.id == product_id)
         ).all()
         if not rows:
-            raise ValueError(f"unknown product id: {product_id}")
+            raise UnknownProductError(f"unknown product id: {product_id}")
         kind = ProductKind(rows[0][0])
         if kind is not ProductKind.SINGLE:
             return kind, (product_id,)
@@ -190,20 +227,26 @@ class SqlObservationRepository:
             .limit(1)
         ).one_or_none()
 
-    def _stored_series(self, owner: SeriesOwner, key: SeriesKey) -> list[_Series]:
+    def _stored_series(self, owner: SeriesOwner, key: SeriesKey | None = None) -> list[_Series]:
+        """The stored series of one logical series or, without `key`, of all the owner has."""
         columns = (
             MarketSeriesRow.id,
+            MarketSeriesRow.source,
+            MarketSeriesRow.price_type,
+            MarketSeriesRow.window_days,
             MarketSeriesRow.product_id,
             MarketSeriesRow.candidate_id,
             MarketSeriesRow.currency,
             MarketSeriesRow.vat,
             MarketSeriesRow.language_agnostic,
         )
-        of_key = (
-            MarketSeriesRow.source == key.source,
-            MarketSeriesRow.price_type == key.price_type.value,
-            MarketSeriesRow.window_days == _window(key),
-        )
+        of_key: tuple[ColumnElement[bool], ...] = ()
+        if key is not None:
+            of_key = (
+                MarketSeriesRow.source == key.source,
+                MarketSeriesRow.price_type == key.price_type.value,
+                MarketSeriesRow.window_days == _window(key),
+            )
         agnostic = MarketSeriesRow.language_agnostic == 1
         if owner.candidate_id is not None:
             self._candidate(owner.candidate_id)
@@ -233,6 +276,7 @@ class SqlObservationRepository:
             _Series(
                 rank=row.rank,
                 id=row.id,
+                key=SeriesKey(row.source, PriceType(row.price_type), row.window_days or None),
                 owner=SeriesOwner(product_id=row.product_id, candidate_id=row.candidate_id),
                 currency=row.currency,
                 vat=VatBasis(row.vat),
@@ -242,7 +286,7 @@ class SqlObservationRepository:
         ]
 
     def _values(
-        self, series: Sequence[_Series], key: SeriesKey, first_day: date, last_day: date
+        self, series: Sequence[_Series], first_day: date, last_day: date
     ) -> list[StoredObservation]:
         """One value per day, oldest first."""
         if not series:
@@ -257,7 +301,7 @@ class SqlObservationRepository:
         chosen: dict[date, MarketSnapshotRow] = {}
         for row in sorted(rows, key=lambda r: (r.day, by_id[r.series_id].rank, r.series_id)):
             chosen.setdefault(row.day, row)
-        return [_to_stored(row, by_id[row.series_id], key) for row in chosen.values()]
+        return [_to_stored(row, by_id[row.series_id]) for row in chosen.values()]
 
     # -- writing -----------------------------------------------------------------------
 
@@ -313,12 +357,12 @@ class SqlObservationRepository:
         return row.id
 
 
-def _to_stored(row: MarketSnapshotRow, series: _Series, key: SeriesKey) -> StoredObservation:
+def _to_stored(row: MarketSnapshotRow, series: _Series) -> StoredObservation:
     reason = None if row.anomaly_reason is None else AnomalyReason(row.anomaly_reason)
     return StoredObservation(
         series_id=row.series_id,
         owner=series.owner,
-        key=key,
+        key=series.key,
         language_agnostic=series.language_agnostic,
         money=Money.from_minor_units(row.amount_minor, series.currency),
         vat=series.vat,
@@ -330,6 +374,17 @@ def _to_stored(row: MarketSnapshotRow, series: _Series, key: SeriesKey) -> Store
             lasting_move=bool(row.lasting_move),
         ),
     )
+
+
+@contextmanager
+def read_history(engine: Engine) -> Iterator[PriceHistory]:
+    """The price history on one read transaction, so every answer sees the same data.
+
+    A plain `BEGIN` in WAL mode: it waits for no writer and blocks none (ADR-0002), so it
+    works while `cmt run` holds the writer lock. Keep the block short: a long read
+    transaction stops checkpoints."""
+    with Session(engine) as session, session.begin():
+        yield SqlObservationRepository(session)
 
 
 if TYPE_CHECKING:

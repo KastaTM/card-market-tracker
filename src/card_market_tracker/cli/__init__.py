@@ -15,7 +15,7 @@ import threading
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib.metadata import version
 from pathlib import Path
 
@@ -23,11 +23,13 @@ from alembic.util.exc import CommandError as AlembicError
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from card_market_tracker.catalog.money import Money
 from card_market_tracker.cli import run
 from card_market_tracker.cli.run import check_data_dir
 from card_market_tracker.infrastructure.config import Settings, load_settings
 from card_market_tracker.infrastructure.db import migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
+from card_market_tracker.infrastructure.db.observations import read_history
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
 from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError, writer_lock
@@ -69,6 +71,10 @@ from card_market_tracker.infrastructure.sources.tcgdex.market import (
     TcgdexMarketAdapter,
 )
 from card_market_tracker.normalization.catalog_service import CatalogService
+from card_market_tracker.observations.history import HistoryFilter, ProductSeries
+from card_market_tracker.observations.market import check_window_days
+from card_market_tracker.observations.prices import PriceType
+from card_market_tracker.observations.store import StoredObservation, UnknownProductError
 
 EXIT_OK, EXIT_UNHEALTHY, EXIT_CONFIG = 0, 1, 2
 log = logging.getLogger(__name__)
@@ -100,6 +106,17 @@ def _parser() -> argparse.ArgumentParser:
     fetch.add_argument(
         "--set", dest="set_id", type=_set_id, help="one set code (default: the source's watchlist)"
     )
+    history = commands.add_parser("history", help="stored price history (read only)")
+    history_commands = history.add_subparsers(dest="history_command")
+    show = history_commands.add_parser("show", help="print a product's prices as JSON")
+    show.add_argument("--product", dest="product_id", type=_positive_int, required=True)
+    show.add_argument("--price-type", type=PriceType, choices=list(PriceType))
+    show.add_argument(
+        "--window", type=_window, help="days a price covers, or `none` (default: every window)"
+    )
+    show.add_argument("--from", dest="first_day", type=_day, help="first UTC day, YYYY-MM-DD")
+    show.add_argument("--to", dest="last_day", type=_day, help="last UTC day, included")
+    show.add_argument("--include-anomalies", action="store_true", help="also return flagged prices")
     sources = commands.add_parser("sources", help="source health (config/sources.toml)")
     sources_commands = sources.add_subparsers(dest="sources_command")
     sources_commands.add_parser("status", help="print the health of every configured source")
@@ -112,6 +129,31 @@ def _set_id(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("must not be blank")
     return value.strip()
+
+
+def _positive_int(value: str) -> int:
+    if not (value.isascii() and value.isdigit() and 0 < int(value) < 2**63):  # SQLite INTEGER
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return int(value)
+
+
+def _window(value: str) -> frozenset[int | None]:
+    window = None if value == "none" else _positive_int(value)
+    try:
+        check_window_days(window)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return frozenset({window})
+
+
+def _day(value: str) -> date:
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        day = None
+    if day is None or day.isoformat() != value:  # `20261101` is ISO 8601 too
+        raise argparse.ArgumentTypeError("must be a date, YYYY-MM-DD")
+    return day
 
 
 def _healthcheck(settings: Settings, run_id: str) -> int:
@@ -143,11 +185,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         or (args.command == "catalog" and args.catalog_command is None)
         or (args.command == "sources" and args.sources_command is None)
         or (args.command == "market" and args.market_command is None)
+        or (args.command == "history" and args.history_command is None)
     ):
         parser.print_help()
         return EXIT_CONFIG
     if args.command == "catalog" and args.source != "tcgdex" and args.set_id is not None:
         parser.error("--set applies only to --source tcgdex")
+    wanted = None
+    if args.command == "history":
+        try:
+            wanted = HistoryFilter(
+                price_type=args.price_type,
+                windows=args.window,
+                first_day=args.first_day,
+                last_day=args.last_day,
+                include_anomalies=args.include_anomalies,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     run_id = new_run_id()
     try:
         settings = load_settings()
@@ -182,6 +237,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _sources(args.sources_command, getattr(args, "source_id", None), settings.data_dir)
     if args.command == "market":
         return _market_fetch(args.source, args.set_id, settings.data_dir)
+    if wanted is not None:
+        return _history_show(args.product_id, wanted, settings.data_dir)
     if args.command == "run":
         return run.serve(settings, client_factory=lambda source: source_client(source))
     return _healthcheck(settings, run_id)
@@ -309,6 +366,84 @@ def _health_json(health: SourceHealth) -> dict[str, object]:
     return {
         key: value.isoformat() if isinstance(value, datetime) else value
         for key, value in asdict(health).items()
+    }
+
+
+def _history_show(product_id: int, wanted: HistoryFilter, data_dir: Path) -> int:
+    """`history show` (P03 AC-07). Takes no lock, so it works while `cmt run` runs."""
+    path = database_path(data_dir)
+    error = _not_at_head(path)
+    if error is not None:
+        return _history_failed(error)
+    engine = create_db_engine(path)
+    try:
+        with read_history(engine) as history:
+            found = history.prices(product_id, wanted, datetime.now(UTC))
+    except UnknownProductError:
+        log.error(
+            "history.unknown_product",
+            extra={"error_category": ErrorCategory.CONFIG_ERROR, "product_id": product_id},
+        )
+        return EXIT_CONFIG
+    except (sqlite3.Error, SQLAlchemyError, OSError) as exc:
+        return _history_failed(str(exc))
+    finally:
+        engine.dispose()
+    first, last = wanted.first_day, wanted.last_day
+    print(
+        json.dumps(
+            {
+                "product_id": product_id,
+                "from": None if first is None else first.isoformat(),
+                "to": None if last is None else last.isoformat(),
+                "include_anomalies": wanted.include_anomalies,
+                "series": [_series_json(series) for series in found],
+            }
+        )
+    )
+    return EXIT_OK
+
+
+def _history_failed(error: str) -> int:
+    log.error(
+        "history.show.failed",
+        extra={"error_category": ErrorCategory.STORAGE_ERROR, "error": error},
+    )
+    return EXIT_UNHEALTHY
+
+
+def _series_json(series: ProductSeries) -> dict[str, object]:
+    latest = series.latest
+    return {
+        "source": series.key.source,
+        "price_type": series.key.price_type.value,
+        "window_days": series.key.window_days,
+        "latest": None
+        if latest is None
+        else {
+            **_value_json(latest.observation),
+            "age_seconds": int(latest.age.total_seconds()),
+        },
+        "values": [_value_json(value) for value in series.values],
+    }
+
+
+def _value_json(value: StoredObservation) -> dict[str, object]:
+    money, verdict = value.money, value.verdict
+    reference = None
+    if verdict.reference_minor is not None:
+        reference = Money.from_minor_units(verdict.reference_minor, money.currency)
+    return {
+        "day": value.day.isoformat(),
+        "amount": f"{money.amount:f}",
+        "currency": money.currency,
+        "vat": value.vat.value,
+        "observed_at": value.observed_at.isoformat(),
+        "fetched_at": value.fetched_at.isoformat(),
+        "language_agnostic": value.language_agnostic,
+        "anomaly_reason": None if verdict.reason is None else verdict.reason.value,
+        "reference": None if reference is None else f"{reference.amount:f}",
+        "lasting_move": verdict.lasting_move,
     }
 
 

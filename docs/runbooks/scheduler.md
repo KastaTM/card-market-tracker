@@ -19,7 +19,7 @@ Check with `docker compose logs cmt`: `scheduler.ready` once the start-up checks
 2. `docker compose run --rm cmt cmt …`
 3. `docker compose start`
 
-Read-only commands (`cmt sources status`, `cmt healthcheck`) work with `docker compose exec cmt cmt …`.
+Read-only commands (`cmt sources status`, `cmt history show`, `cmt healthcheck`) work with `docker compose exec cmt cmt …`.
 
 ## `scheduler.not_ready` in the logs
 The service never exits on a failed start-up check. It logs `scheduler.not_ready` at ERROR every 5 minutes with the reason and rechecks every 60 s. Fix the cause from outside:
