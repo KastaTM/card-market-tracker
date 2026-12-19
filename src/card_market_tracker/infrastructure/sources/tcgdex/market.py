@@ -236,7 +236,7 @@ class TcgdexMarketAdapter:
                 listed = self._cards_of(set_id)
             except CatalogImportError as error:
                 if error.category in _ANSWERED:  # the same answer all day
-                    self._mark(unit, day)
+                    self._mark(unit, self._asked_on())
                 raise
         if listed is None:
             return
@@ -251,6 +251,12 @@ class TcgdexMarketAdapter:
         # Reached only when the source has answered for every card. A run that crossed midnight
         # completes the day it started in; the new day still asks for that day's cards.
         self._mark(unit, day)
+
+    def _asked_on(self) -> date:
+        """The fetch day of the answer just received: when its request went out, after any
+        retry or wait, which may have crossed midnight."""
+        sent = self._client.last_sent_at
+        return self._today() if sent is None else sent.astimezone(UTC).date()
 
     def _mark(self, unit: str, day: date) -> None:
         with self._uow.transaction() as repos:
@@ -287,13 +293,14 @@ class TcgdexMarketAdapter:
         )
 
     def _card(self, set_id: str, language: TcgdexLanguage, card_id: str) -> None:
-        unit, day = f"card:{card_id}", self._today()  # the day of the request, not the answer
+        unit = f"card:{card_id}"
         try:
             body = self._get(f"/{language}/cards/{id_path_segment(card_id)}")
         except CatalogImportError as error:
             if error.category in _ANSWERED:  # e.g. a body above the size limit
-                self._mark(unit, day)
+                self._mark(unit, self._asked_on())
             raise  # else no answer came: a resume may ask again
+        day = self._asked_on()
         if body is None:
             self._mark(unit, day)
             log.warning(
@@ -303,17 +310,12 @@ class TcgdexMarketAdapter:
             return
         try:
             self._process(set_id, body, unit, day)
-        except Exception as error:
+        except Exception:
             # The card's own transaction has rolled back. Asking again today would get the same
-            # answer, so it is marked even if the run ends here.
-            try:
-                self._mark(unit, day)
-            except Exception as mark_error:  # accepted: this card may be asked for twice
-                log.warning(
-                    "market.guard.mark_failed",
-                    extra={"source": MARKET_SOURCE, "unit": unit, "error": str(mark_error)},
-                )
-            raise error
+            # answer, so it is marked even if the run ends here. If the mark cannot be written,
+            # that storage error ends the run: at most one card per attempt is asked for twice.
+            self._mark(unit, day)
+            raise
         self._marks.add(unit, day)
 
     def _process(self, set_id: str, body: bytes, unit: str, day: date) -> None:

@@ -13,9 +13,8 @@ import json
 import logging
 import sqlite3
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -250,9 +249,24 @@ def remap(data: Path, external_id: str, target: int) -> None:
 
 
 def fetch_at(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
-    """The adapters the CLI builds from here on read this time."""
-    fixed = partial(TcgdexMarketAdapter, clock=lambda: moment)
-    monkeypatch.setattr(cli, "TcgdexMarketAdapter", fixed)
+    """The commands from here on read this time."""
+    monkeypatch.setattr(cli, "utc_now", lambda: moment)
+
+
+def fetch_on(day: str | date) -> int:
+    """`cmt market fetch` in the evening of `day`. A set is fetched once per UTC day
+    (ADR-0010 section 2), so the next day's prices need the next day's clock."""
+    moment = datetime.combine(date.fromisoformat(str(day)), time(20), UTC)
+    with pytest.MonkeyPatch.context() as patch:
+        fetch_at(patch, moment)
+        return cli.main(FETCH)
+
+
+def forget_fetch_day(data: Path) -> None:
+    """Remove the market's daily marks, so that the next fetch reads the same cards again
+    on the same day. Only for the tests whose point is what a replayed payload stores: the
+    guard would skip the request, and no command bypasses it."""
+    sql(data, f"DELETE FROM source_unit_state WHERE source_id = '{SOURCE}'")
 
 
 def test_market_record_normalizes_to_observation(data_dir: Path, fake: FakeTcgdex) -> None:
@@ -304,6 +318,7 @@ def test_unmapped_market_product_becomes_candidate(data_dir: Path, fake: FakeTcg
     def reset() -> None:  # no code path deletes them: only to start the next case clean
         for table in ("market_snapshot", "market_series", "candidate_product"):
             sql(data_dir, f"DELETE FROM {table}")
+        forget_fetch_day(data_dir)
 
     # 2. the set is in the catalog but the card's mapping is gone: NO_MATCH
     assert cli.main(IMPORT) == cli.EXIT_OK
@@ -346,6 +361,7 @@ def test_market_fetch_empty_fails(
     price_card(fake, fixture="all-null-prices.json")  # a block, but every price null
     price_card(fake, "me06-002", pricing=_fixture("no-cardmarket.json").get("pricing", {}))
     caplog.clear()
+    forget_fetch_day(data_dir)
     assert cli.main(FETCH) != cli.EXIT_OK
     (failed,) = events(caplog, "collector.run.failed")
     assert failed["error_category"] == "EMPTY_RESULT"
@@ -354,11 +370,12 @@ def test_market_fetch_empty_fails(
 
 def test_market_fetch_is_idempotent(data_dir: Path, fake: FakeTcgdex) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     first, stored = candidates(data_dir), dump(data_dir)
     assert [row[0] for row in first] == ["card:me06-001:base", "card:me06-001:foil"]
     assert len(stored[1]) == 12
-    assert cli.main(FETCH) == cli.EXIT_OK
+    forget_fetch_day(data_dir)
+    assert fetch_on(DAY) == cli.EXIT_OK
     assert candidates(data_dir) == first  # no duplicates
     assert dump(data_dir) == stored
     mappings = "SELECT count(*) FROM external_id_mapping WHERE source = 'tcgdex-market'"
@@ -367,7 +384,7 @@ def test_market_fetch_is_idempotent(data_dir: Path, fake: FakeTcgdex) -> None:
     # A later catalog import links the printings; the next fetch marks the candidates LINKED.
     assert cli.main(IMPORT) == cli.EXIT_OK
     price_card(fake, pricing=block(NEXT_UPDATE))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     after = candidates(data_dir)
     assert [(r[0], r[2]) for r in after] == [
         ("card:me06-001:base", "LINKED"),
@@ -380,7 +397,8 @@ def test_market_fetch_is_idempotent(data_dir: Path, fake: FakeTcgdex) -> None:
     assert linked_run == {(single, None): 6 for single in en}  # its prices: no candidate's
     both_days = dump(data_dir)
     assert len(both_days[1]) == 24
-    assert cli.main(FETCH) == cli.EXIT_OK  # and a further run adds nothing
+    forget_fetch_day(data_dir)
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK  # and a further run adds nothing
     assert candidates(data_dir) == after
     assert dump(data_dir) == both_days
 
@@ -496,13 +514,13 @@ def test_rejected_candidate_gets_no_observation(
     data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
 ) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
-    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: two SET_NOT_FOUND candidates
+    assert fetch_on(DAY) == cli.EXIT_OK  # no catalog yet: two SET_NOT_FOUND candidates
     sql(data_dir, "UPDATE candidate_product SET status = 'REJECTED' WHERE source = 'tcgdex-market'")
     stored = dump(data_dir)
     assert len(stored[1]) == 12  # what was stored while they were OPEN
     assert cli.main(IMPORT) == cli.EXIT_OK  # now the products exist
     price_card(fake, pricing=block(NEXT_UPDATE))  # a new day, so any write would show
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     assert {r[2] for r in candidates(data_dir)} == {"REJECTED"}
     assert len(candidates(data_dir)) == 2  # refreshed, never duplicated
     counts = adapters[-1].counts
@@ -598,13 +616,14 @@ def test_market_fetch_rerun_adds_no_rows(
 ) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     stored = dump(data_dir)
     assert len(stored[1]) == 12
     # The same payload, then the source re-stamping the same prices later the same day.
     for updated in (None, SAME_DAY_UPDATE):
         price_card(fake, pricing=block(updated))
-        assert cli.main(FETCH) == cli.EXIT_OK  # nothing new is still a success
+        forget_fetch_day(data_dir)
+        assert fetch_on(DAY) == cli.EXIT_OK  # nothing new is still a success
         assert outcomes(adapters) == (0, 12, 0)
         assert dump(data_dir) == stored  # `fetched_at` included
 
@@ -617,11 +636,12 @@ def test_a_changed_price_on_the_same_day_conflicts_and_the_stored_one_stays(
 ) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     stored = dump(data_dir)
     price_card(fake, pricing=block(SAME_DAY_UPDATE, trend=0.19, low_holo=0.05))
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_OK
+    forget_fetch_day(data_dir)
+    assert fetch_on(DAY) == cli.EXIT_OK
     assert outcomes(adapters) == (0, 10, 2)
     assert dump(data_dir) == stored
     assert len(events(caplog, "observation.same_day_conflict")) == 2
@@ -632,9 +652,9 @@ def test_a_new_day_is_stored_changed_or_not(
 ) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     price_card(fake, pricing=block(NEXT_UPDATE, trend=0.19))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     assert outcomes(adapters) == (12, 0, 0)
     base = expected(BASE, DAY, NEXT_DAY)
     base[TREND] = [(DAY, Decimal("0.16")), (NEXT_DAY, Decimal("0.19"))]
@@ -654,7 +674,7 @@ def test_failed_card_stores_nothing(
     links and its other prices are undone with it."""
     for card in ("me06-001", "me06-002"):
         price_card(fake, card, variants=BOTH_PRINTINGS)
-    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: four candidates with prices
+    assert fetch_on(DAY) == cli.EXIT_OK  # no catalog yet: four candidates with prices
     foil = candidate_id(data_dir, "card:me06-001:foil")
     break_series(data_dir, "currency = 'USD'", f"candidate_id = {foil}")
     before = {row[0]: row for row in candidates(data_dir)}
@@ -662,7 +682,7 @@ def test_failed_card_stores_nothing(
     for card in ("me06-001", "me06-002"):
         price_card(fake, card, pricing=block(NEXT_UPDATE))
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(NEXT_DAY) == cli.EXIT_UNHEALTHY
     assert failures(caplog) == [("card:me06-001", "SCHEMA_CHANGED")]
     after = {row[0]: row for row in candidates(data_dir)}
     for printing, flag in (("base", "normal"), ("foil", "reverse")):
@@ -688,14 +708,14 @@ def test_a_series_mismatch_fails_only_its_card(
     for card in ("me06-001", "me06-002"):
         price_card(fake, card, variants=BOTH_PRINTINGS)
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     foil = product(data_dir, "en", flag="reverse")
     break_series(data_dir, change, f"product_id = {foil}")
     series = dump(data_dir)[0]
     for card in ("me06-001", "me06-002"):
         price_card(fake, card, pricing=block(NEXT_UPDATE))
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(NEXT_DAY) == cli.EXIT_UNHEALTHY
     assert failures(caplog) == [("card:me06-001", "SCHEMA_CHANGED")]
     (failed,) = events(caplog, "collector.run.failed")
     assert (failed["outcome"], failed["error_category"]) == ("FAILED", "SCHEMA_CHANGED")
@@ -783,14 +803,14 @@ def test_an_es_product_imported_first_keeps_the_series(data_dir: Path, fake: Fak
     price_card(fake, variants=BOTH_PRINTINGS)
     listing = fake.routes.pop("/v2/en/sets/me06")  # the set is out in Spanish only
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     es = {flag: product(data_dir, "es", flag=flag) for flag in BOTH_PRINTINGS}
     assert owners(data_dir) == {(es["normal"], None): 6, (es["reverse"], None): 6}
 
     fake.routes["/v2/en/sets/me06"] = listing
     assert cli.main(IMPORT) == cli.EXIT_OK
     price_card(fake, pricing=block(NEXT_UPDATE))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     assert owners(data_dir) == {(es["normal"], None): 12, (es["reverse"], None): 12}
     for flag, prices in (("normal", BASE), ("reverse", FOIL)):
         en = product(data_dir, "en", flag=flag)
@@ -803,7 +823,7 @@ def test_candidate_history_after_link(
     data_dir: Path, fake: FakeTcgdex, adapters: list[TcgdexMarketAdapter]
 ) -> None:
     price_card(fake, variants=BOTH_PRINTINGS)
-    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: the prices go to two candidates
+    assert fetch_on(DAY) == cli.EXIT_OK  # no catalog yet: the prices go to two candidates
     stored = dump(data_dir)
     base, foil = (candidate_id(data_dir, f"card:me06-001:{name}") for name in ("base", "foil"))
     assert owners(data_dir) == {(None, base): 6, (None, foil): 6}
@@ -811,7 +831,8 @@ def test_candidate_history_after_link(
     # The run that links them compares with their history: the day is not stored twice.
     assert cli.main(IMPORT) == cli.EXIT_OK
     price_card(fake, pricing=block(trend=0.19))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    forget_fetch_day(data_dir)
+    assert fetch_on(DAY) == cli.EXIT_OK
     assert [row[2] for row in candidates(data_dir)] == ["LINKED", "LINKED"]
     assert (adapters[-1].counts.linked, adapters[-1].counts.candidates) == (2, 0)
     assert outcomes(adapters) == (0, 11, 1)
@@ -822,7 +843,7 @@ def test_candidate_history_after_link(
 
     # The next day goes to the product; the candidate keeps what it had.
     price_card(fake, pricing=block(NEXT_UPDATE))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     assert outcomes(adapters) == (12, 0, 0)
     for flag, candidate, prices in (("normal", base, BASE), ("reverse", foil, FOIL)):
         assert owners(data_dir)[(None, candidate)] == 6
@@ -840,7 +861,7 @@ def test_a_linked_printing_that_stops_resolving_keeps_its_history(
     last_day = "2026-12-16"
     price_card(fake, variants=BOTH_PRINTINGS)
     assert cli.main(IMPORT) == cli.EXIT_OK
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     en, es = product(data_dir, "en"), product(data_dir, "es")
     foil = product(data_dir, "en", flag="reverse")
     assert owners(data_dir) == {(en, None): 6, (foil, None): 6}
@@ -849,7 +870,7 @@ def test_a_linked_printing_that_stops_resolving_keeps_its_history(
     price_card(
         fake, variants={**BOTH_PRINTINGS, "wPromo": True}, pricing=block(NEXT_UPDATE, trend=0.19)
     )
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(NEXT_DAY) == cli.EXIT_OK
     assert [tuple(row) for row in candidates(data_dir)] == [
         (f"card:me06-001:{printing}", "AMBIGUOUS", "OPEN", None) for printing in ("base", "foil")
     ]
@@ -864,7 +885,7 @@ def test_a_linked_printing_that_stops_resolving_keeps_its_history(
     assert len(second_rows) == 24 and all(row in second_rows for row in first_rows)
 
     price_card(fake, variants=BOTH_PRINTINGS, pricing=block(f"{last_day}T12:30:00.000Z", trend=0.2))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(last_day) == cli.EXIT_OK
     assert [tuple(row[2:]) for row in candidates(data_dir)] == [("LINKED", en), ("LINKED", foil)]
     every_day = expected(BASE, DAY, NEXT_DAY, last_day)
     every_day[TREND] = [
@@ -900,7 +921,7 @@ def test_a_storage_error_in_the_middle_of_a_card_ends_the_run(
     cards = ("me06-001", "me06-002", "me06-003")
     for card in cards:
         price_card(fake, card, variants=BOTH_PRINTINGS)
-    assert cli.main(FETCH) == cli.EXIT_OK  # no catalog yet: six candidates with prices
+    assert fetch_on(DAY) == cli.EXIT_OK  # no catalog yet: six candidates with prices
     before = {row[0]: tuple(row) for row in candidates(data_dir)}
     stored = dump(data_dir)[1]
     assert (len(before), len(stored)) == (6, 36)
@@ -922,7 +943,7 @@ def test_a_storage_error_in_the_middle_of_a_card_ends_the_run(
     fake.requests.clear()
     caplog.clear()
     created, processed = metric("observations_created_total"), metric("products_processed_total")
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(NEXT_DAY) == cli.EXIT_UNHEALTHY
     assert len(written) > 12  # the second card had written prices when it failed
     (failed,) = events(caplog, "collector.run.failed")
     assert (failed["outcome"], failed["error_category"]) == ("FAILED", "STORAGE_ERROR")
@@ -1030,7 +1051,7 @@ def test_observations_created_total_counts_only_stored_rows(
     price_card(fake, "me06-003", variants=BOTH_PRINTINGS, pricing={})
     assert cli.main(IMPORT) == cli.EXIT_OK
     before = metric("observations_created_total")
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(DAY) == cli.EXIT_OK
     assert metric("observations_created_total") == before + 23
 
     price_card(fake, "me06-001", pricing=block(trend=0.19))
@@ -1039,7 +1060,7 @@ def test_observations_created_total_counts_only_stored_rows(
     break_series(data_dir, "vat = 'INCLUDED'", f"product_id = {foil}")
     price_card(fake, "me06-003")
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(NEXT_DAY) == cli.EXIT_UNHEALTHY
     assert failures(caplog) == [("card:me06-002", "SCHEMA_CHANGED")]
     assert outcomes(adapters) == (1 + 12, 10, 1)
     assert metric("observations_created_total") == before + 23 + 13
@@ -1064,9 +1085,11 @@ def fetch_days(
     prices constant. The next day is returned. Only the prices passed here are high enough
     to be flagged: the fixture's other ones stay under the floor."""
     for offset, trend in enumerate(trends):
-        updated = f"{start + timedelta(days=offset)}T12:30:00.000Z"
-        price_card(fake, variants=variants, pricing=block(updated, trend=trend, **prices))
-        assert cli.main(FETCH) == cli.EXIT_OK
+        day = start + timedelta(days=offset)
+        price_card(
+            fake, variants=variants, pricing=block(f"{day}T12:30:00.000Z", trend=trend, **prices)
+        )
+        assert fetch_on(day) == cli.EXIT_OK
     return start + timedelta(days=len(trends))
 
 
@@ -1146,8 +1169,10 @@ def test_a_rerun_does_not_count_a_flagged_price_again(
     fetch_days(fake, 0.80, start=day)
     assert checks(adapters) == (12, 1, 0)
     stored, flagged = dump(data_dir), metric("anomalies_flagged_total")
+    forget_fetch_day(data_dir)
     fetch_days(fake, 0.80, start=day)
     assert (checks(adapters), outcomes(adapters)) == ((0, 0, 0), (0, 12, 0))
+    forget_fetch_day(data_dir)
     fetch_days(fake, 0.70, start=day)  # absurd too, but that day already has its price
     assert (checks(adapters), outcomes(adapters)) == ((0, 0, 0), (0, 11, 1))
     assert dump(data_dir) == stored
@@ -1224,6 +1249,7 @@ def test_a_lasting_move_is_stored_counted_and_logged(
     day = fetch_days(fake, 15.2, start=move_day)
     assert checks(adapters) == (12, 0, 1)
     assert len(warnings(caplog, "observation.lasting_move")) == 1
+    forget_fetch_day(data_dir)
     fetch_days(fake, 15.2, start=move_day)  # a rerun stores nothing, so it adds nothing
     assert checks(adapters) == (0, 0, 0)
     fetch_days(fake, 15.4, start=day)
@@ -1256,7 +1282,7 @@ def test_a_rolled_back_card_counts_and_logs_no_anomaly(
     pricing = block(f"{day}T12:30:00.000Z", trend=15, avg=0.8)
     price_card(fake, pricing=pricing)
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(day) == cli.EXIT_UNHEALTHY
     assert failures(caplog) == [("card:me06-001", "SCHEMA_CHANGED")]
     assert checks(adapters) == (0, 0, 0)
     assert events(caplog, "observation.lasting_move") == []
@@ -1264,7 +1290,8 @@ def test_a_rolled_back_card_counts_and_logs_no_anomaly(
 
     # With the series repaired, the same prices do count: the card above was not a quiet one.
     break_series(data_dir, "vat = 'UNKNOWN'", f"product_id = {foil}")
-    assert cli.main(FETCH) == cli.EXIT_OK
+    forget_fetch_day(data_dir)
+    assert fetch_on(day) == cli.EXIT_OK
     assert checks(adapters) == (12, 1, 1)
     assert len(events(caplog, "observation.lasting_move")) == 1
     assert metric("anomalies_flagged_total") == flagged + 1
@@ -1333,7 +1360,7 @@ def test_a_printing_without_prices_on_its_product_is_not_logged_as_unlinked(
     assert cli.main(IMPORT) == cli.EXIT_OK
     no_base = dict.fromkeys(("low", "trend", "avg", "avg1", "avg7", "avg30"))
     price_card(fake, pricing=block(f"{FIRST_DAY}T12:30:00.000Z", **no_base))
-    assert cli.main(FETCH) == cli.EXIT_OK
+    assert fetch_on(FIRST_DAY) == cli.EXIT_OK
     assert owners(data_dir) == {(product(data_dir, "en", flag="reverse"), None): 6}
     fetch_days(fake, 3, start=FIRST_DAY + timedelta(days=1), variants=WITH_PROMO)
     assert len(candidates(data_dir)) == 2
@@ -1408,8 +1435,9 @@ def test_a_rolled_back_unlink_is_logged_by_the_run_that_creates_the_candidate(
     two_bases = {"normal": True, "holo": True, "reverse": True}
     price_card(fake, variants=two_bases, pricing=block(f"{day}T12:30:00.000Z"))
     caplog.clear()
-    assert cli.main(FETCH) == cli.EXIT_UNHEALTHY
+    assert fetch_on(day) == cli.EXIT_UNHEALTHY
     assert candidates(data_dir) == [] and unlinked(caplog) == []
     break_series(data_dir, "vat = 'UNKNOWN'", foil)
-    assert cli.main(FETCH) == cli.EXIT_OK
+    forget_fetch_day(data_dir)
+    assert fetch_on(day) == cli.EXIT_OK
     assert unlinked(caplog) == [("card:me06-001:base", "AMBIGUOUS")]

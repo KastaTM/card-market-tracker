@@ -66,8 +66,13 @@ class BudgetedClient:
         self._started = monotonic()
         self.deferred_until: datetime | None = None  # persisted as `next_allowed_at`
         self.host_pause: HostPaused | None = None  # set by another run on the same host
+        self.last_sent_at: datetime | None = None  # when the last request went out
+        client.on_send = self._note_sent
         client.bind_stop(stop_event)
         client.request_cap = budget.max_requests
+
+    def _note_sent(self) -> None:
+        self.last_sent_at = self._wall_clock()
 
     @property
     def requests_sent(self) -> int:
@@ -107,8 +112,11 @@ class BudgetedClient:
             except SourceRequestError as error:
                 if error.category is ErrorCategory.ACCESS_BLOCKED:
                     self._defer(self._wall_clock() + REFUSAL_PAUSE)
-                if not _retryable(error) or attempt == MAX_ATTEMPTS:
-                    self._defer_if_too_long(error)  # the last attempt still defers the source
+                if not _retryable(error):
+                    raise
+                # A long `Retry-After` ends the run as RATE_LIMITED on any attempt, the last one
+                # too: the source asked to wait, whatever the status (ADR-0010 section 1).
+                if attempt == MAX_ATTEMPTS and not self._too_long(error):
                     raise
                 self._back_off(attempt, error)
 

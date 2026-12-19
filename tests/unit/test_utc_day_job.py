@@ -56,12 +56,21 @@ class World:
             self.done.add(self.now.date())
         return result or Ended.CLOSED
 
-    def serve(self, until: datetime, seed: int = 1) -> None:
+    def serve(
+        self,
+        until: datetime,
+        seed: int = 1,
+        others: tuple[Job, ...] | list[Job] = (),
+        workers: int = 2,
+        sync_until: datetime | None = None,
+    ) -> None:
+        """`sync_until`: from then on, a wait does not let the runs in progress finish first."""
         stop = threading.Event()
 
         def wait(seconds: float) -> bool:
             deadline = time.monotonic() + 5
-            while not scheduler.idle() and time.monotonic() < deadline:
+            synced = sync_until is None or self.now < sync_until or self.now >= DUE + 2 * HOUR
+            while synced and not scheduler.idle() and time.monotonic() < deadline:
                 time.sleep(0.001)
             self.now += timedelta(seconds=max(seconds, 1.0))
             self.on_wait()
@@ -81,9 +90,9 @@ class World:
             clock_behind=lambda _now: self.clock_behind,
         )
         scheduler = Scheduler(
-            [job],
+            [*others, job],
             state=self.store,
-            max_concurrent_runs=2,
+            max_concurrent_runs=workers,
             stop_event=stop,
             clock=lambda: self.now,
             wait=wait,
@@ -171,6 +180,36 @@ def test_no_resume_after_the_latest_start(engine: Engine, caplog: pytest.LogCapt
     assert all(start <= DUE.replace(hour=23, minute=30) + TICK for start in world.starts)
     (lost,) = events(caplog, "schedule.period_lost")
     assert lost["missing"] == ["me06"]
+
+
+def test_a_run_that_waited_for_a_worker_past_midnight_does_not_start(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Queued behind a long run while the PC sleeps: at 07:15 the next day it would spend that
+    day's fetch on the prices of the day before."""
+    world = World(engine, DUE - HOUR)
+    started, release = threading.Event(), threading.Event()
+
+    def busy(_run_id: str, _stop: threading.Event, _count: Callable[[], None]) -> Ended:
+        started.set()
+        release.wait(5)
+        return Ended.CLOSED
+
+    slept: list[datetime] = []
+
+    def sleep() -> None:
+        if slept or world.now < DUE + 16 * MINUTE:
+            return
+        world.now += 18 * HOUR
+        slept.append(world.now)
+        release.set()
+
+    world.on_wait = sleep
+    other = Job("a-long-run", DAILY, busy, lambda _due, _now: [] if started.is_set() else ["x"])
+    world.serve(DUE + DAY + HOUR, others=[other], workers=1, sync_until=DUE - 16 * MINUTE)
+    assert slept
+    assert len(world.starts) == 1 and on_time(world.starts[0], DUE + DAY)
+    assert DUE.isoformat() in {e["period_due_at"] for e in events(caplog, "schedule.period_lost")}
 
 
 def test_no_run_while_the_clock_cannot_be_trusted(

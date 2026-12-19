@@ -272,7 +272,12 @@ class Scheduler:
 
     def _first_plan(self, job: Job, now: datetime) -> None:
         """At start-up, and after the clock was corrected backwards."""
-        if job.waits_first(now):
+        try:
+            waits = job.waits_first(now)
+        except STORAGE_ERRORS as error:
+            self._log_state_failed(job, error)
+            waits = False
+        if waits:
             self._plan_after(job, due_at_or_before(job.schedule, now), now)
             return
         due = job.period(now)
@@ -380,9 +385,9 @@ class Scheduler:
         planned_for = self._planned_due[job.job_id]
         if planned_for < due:  # the planned period ended while the PC slept
             self._log_skipped_period(job, planned_for, now)
-            if now < due - job.jitter:  # a UTC-day period whose window has not opened yet
-                self._plan(job, self._planned_time(job, due, now))
-                return
+        if now < due - job.jitter:  # a UTC-day period whose window has not opened yet
+            self._plan(job, self._planned_time(job, due, now))
+            return
         with self._lock:
             running = self._running.get(job.job_id)
         if running is not None:  # the same job never runs twice at once
@@ -404,7 +409,7 @@ class Scheduler:
         self._plan_after(job, due, now)
         log.info("schedule.run.submitted", extra={"job": job.job_id, "run_id": run_id})
         # The worker logs under the run_id that `new_run_id` has just set here.
-        future = self._pool.submit(copy_context().run, self._attempt, job, run_id)
+        future = self._pool.submit(copy_context().run, self._attempt, job, run_id, due)
         with self._lock:
             self._futures.add(future)
         future.add_done_callback(self._forget)
@@ -456,12 +461,18 @@ class Scheduler:
 
     # Attempts (in a worker) -------------------------------------------------------------
 
-    def _attempt(self, job: Job, run_id: str) -> None:
+    def _attempt(self, job: Job, run_id: str, submitted_for: datetime) -> None:
         """One attempt: run it, then close its period or plan a resume."""
         try:
             if self._stop.is_set():
                 return
             now = self._clock()
+            if not job.keeps_day(submitted_for, now):
+                # It waited for a worker until its day was over: that day is lost, and the loop
+                # decides about the new one.
+                self._log_lost(job, submitted_for, now)
+                self._resume(job, now)
+                return
             due = job.period(now)
             known_due, known = self._attempts.get(job.job_id, (due, 0))
             attempts = known + 1 if known_due == due else 1

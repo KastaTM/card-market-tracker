@@ -258,13 +258,13 @@ class _Startup:
         self._clock, self._monotonic, self._wait = clock, monotonic, wait
         self._clock_wait_started: float | None = None
         self._clock_expired = False
+        self._clock_floor: datetime | None = None
 
     def clock_behind(self, now: datetime) -> bool:
-        """After `scheduler.clock_check_expired`, until the check passes again."""
-        if not self._clock_expired:
-            return False
-        latest = _latest_health_write(database_path(self._settings.data_dir))
-        return latest is not None and now < latest
+        """After `scheduler.clock_check_expired`, until the clock reaches the health time that
+        the check saw. That time is kept, not read again: the runs of this process write theirs
+        with the same wrong clock, and would hide it."""
+        return self._clock_floor is not None and now < self._clock_floor
 
     def _clock_reason(self, path: Path) -> str | None:
         if self._clock_expired:
@@ -278,7 +278,7 @@ class _Startup:
         if started is None:
             started = self._clock_wait_started = self._monotonic()
         if self._monotonic() - started >= CLOCK_WAIT_SECONDS:
-            self._clock_expired = True
+            self._clock_expired, self._clock_floor = True, latest
             log.error(
                 "scheduler.clock_check_expired",
                 extra={"now": now.isoformat(), "latest_health_write": latest.isoformat()},

@@ -182,6 +182,7 @@ class SourceClient:
         self._stop: threading.Event | None = None
         self.requests_sent = 0  # every hop, for the request budget (ADR-0005)
         self.request_cap: int | None = None  # checked before every hop, redirects included
+        self.on_send: Callable[[], None] = lambda: None  # right before every hop
         self._http = httpx.Client(
             base_url=policy.base_url,
             headers={
@@ -243,6 +244,7 @@ class SourceClient:
             self._limiter.check_pause(self.host, self._wall_clock(), self)
             self._check_deadline(deadline, url)
             self.requests_sent += 1
+            self.on_send()
             # Each hop's per-operation timeout never runs past the total deadline.
             remaining = max(0.001, min(self._policy.timeout_seconds, deadline - self._clock()))
             try:

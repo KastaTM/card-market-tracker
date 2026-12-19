@@ -56,15 +56,15 @@ The service never exits on a failed start-up check. It logs `scheduler.not_ready
 ## Events that need attention
 | In the log | Meaning | What to do |
 |---|---|---|
-| `schedule.period_lost` | A period ended with work missing (`missing` names it). For the market, those sets have no prices that day | Read the `collector.run.failed` before it. More than 4 lost market days in 30 is a reason to revisit the hours (ADR-0010) |
-| `collector.run.failed` with `ACCESS_BLOCKED` or `RATE_LIMITED` | TCGdex refused CMT, or asked it to wait | **Do not retry by hand.** Both TCGdex sources stop: 24 hours after a refusal, or as long as it asked. Ask the Owner before doing anything else |
+| `schedule.period_lost` | A period ended with work missing (`missing` names it). For the market, those sets have no prices that day | Read the `collector.run.failed` before it. More than 4 lost market days in 30 is a reason to revisit the hours (ADR-0010). A day with the computer off from start to end logs nothing: it shows as a missing day in `cmt history show` |
+| `collector.run.failed` with `ACCESS_BLOCKED` or `RATE_LIMITED` | TCGdex refused CMT, or asked it to wait | **Do not retry by hand.** After a refusal (401, 403) both TCGdex sources stop for 24 hours; after a long `Retry-After`, for as long as it asked. A plain 429 only ends that job for the day. Ask the Owner before doing anything else |
 | `schedule.deferred`, `collector.run.deferred` | The host is still waiting; `blocked_by` is the source that was told to | Nothing: it ends by itself at `next_allowed_at` |
 | `schedule.host_blocked`, `collector.run.host_blocked`, `system.SOURCE_DISABLED` | Two refusals. The host stays blocked | An Owner decision: find out why, then `cmt sources enable <blocked_by>` with the service stopped. If the next run is refused again, it is disabled at once |
 | `market.clock_blocked` | The clock is behind the last stored health time, so prices would get a wrong date | Fix the clock (NTP). The job looks again every 10 minutes. If it never clears, a past clock that ran ahead left a time in the future: see below |
 | `market.guard.future_mark` | Marks of fetched cards dated in the future, from a clock that ran ahead | Nothing: they are ignored. Check the clock |
 | `schedule.state_failed` | The attempt counter cannot be read or written | Check the disk, and the database with `cmt backup create` |
 
-**A health time in the future.** `cmt sources status` shows an `updated_at` later than now. With the service stopped, make a backup (`cmt backup create`), then run `cmt sources disable <id>` and `cmt sources enable <id>` for that source: both write the current time. This also clears a deferral of the host, so do it only if none is pending.
+**A health time in the future.** `cmt sources status` shows an `updated_at` later than now. First check that no source of that host is `DISABLED` and that none has a `next_allowed_at` ahead: the next commands lift a block and end a deferral, which is an Owner decision. Then, with the service stopped, make a backup (`cmt backup create`) and run `cmt sources disable <id>` and `cmt sources enable <id>` for that source: both write the current time.
 
 ## After a crash or power cut
 A run that started and never finished is recorded `FAILED` / `INTERNAL_ERROR` with reason `interrupted` (`scheduler.run.interrupted`), and is resumed after start-up as the table above says, within its 4 attempts. So is a run that a stop aborted.
