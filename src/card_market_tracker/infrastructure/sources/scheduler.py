@@ -468,9 +468,10 @@ class Scheduler:
                 return
             now = self._clock()
             if not job.keeps_day(submitted_for, now):
-                # It waited for a worker until its day was over: that day is lost, and the loop
-                # decides about the new one.
-                self._log_lost(job, submitted_for, now)
+                # It waited for a worker until its day was over, and the loop decides what comes
+                # next. On the same day the loop also logs the loss.
+                if job.period(now) != submitted_for:
+                    self._log_lost(job, submitted_for, now)
                 self._resume(job, now)
                 return
             due = job.period(now)

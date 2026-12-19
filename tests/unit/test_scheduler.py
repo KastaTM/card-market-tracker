@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import random
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -371,6 +372,30 @@ def test_a_crashing_job_is_logged_and_does_not_stop_the_loop(
     assert sched.close(5)
     (crashed,) = events(caplog, "schedule.run.crashed")
     assert crashed["error_category"] is ErrorCategory.INTERNAL_ERROR
+
+
+def test_a_health_read_that_fails_at_start_up_does_not_end_the_loop(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The PC has no restart policy: a locked database must not leave it without a service."""
+    stop = threading.Event()
+    fake = FakeTime(stop, until=START + timedelta(hours=1))
+
+    def locked(_now: datetime) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    job = SchedulerJob("src", DAILY, lambda *_: Ended.CLOSED, lambda *_: [], waits_first=locked)
+    fake.sched = Scheduler(
+        [job],
+        state=MemoryState(),
+        max_concurrent_runs=1,
+        stop_event=stop,
+        clock=fake.clock,
+        wait=fake.wait,
+    )
+    fake.sched.run()
+    assert fake.sched.close(5)
+    assert events(caplog, "schedule.state_failed")
 
 
 def test_metrics_snapshot_logged(caplog: pytest.LogCaptureFixture) -> None:
