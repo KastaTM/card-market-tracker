@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 
 from card_market_tracker.infrastructure.http import (
+    REFUSAL_PAUSE,
+    HostPaused,
     RequestBudgetSpent,
     RequestInterrupted,
     SourceClient,
@@ -63,6 +65,7 @@ class BudgetedClient:
         self._wait = wait or stop_event.wait
         self._started = monotonic()
         self.deferred_until: datetime | None = None  # persisted as `next_allowed_at`
+        self.host_pause: HostPaused | None = None  # set by another run on the same host
         client.bind_stop(stop_event)
         client.request_cap = budget.max_requests
 
@@ -76,7 +79,9 @@ class BudgetedClient:
     def check_budgets(self) -> None:
         if self._stop.is_set():
             raise RunStopped(StopReason.SHUTDOWN)
-        if self.deferred_until is not None:  # the source asked us to wait: no more requests
+        if self.host_pause is not None:
+            raise self.host_pause
+        if self.deferred_until is not None:  # refused, or asked to wait: no more requests
             raise SourceRequestError(
                 ErrorCategory.RATE_LIMITED, f"source deferred until {self.deferred_until}"
             )
@@ -96,7 +101,12 @@ class BudgetedClient:
                 raise RunStopped(StopReason.SHUTDOWN) from interrupted
             except RequestBudgetSpent as spent:
                 raise RunStopped(StopReason.REQUEST_BUDGET) from spent
+            except HostPaused as paused:
+                self.host_pause = paused
+                raise
             except SourceRequestError as error:
+                if error.category is ErrorCategory.ACCESS_BLOCKED:
+                    self._defer(self._wall_clock() + REFUSAL_PAUSE)
                 if not _retryable(error) or attempt == MAX_ATTEMPTS:
                     self._defer_if_too_long(error)  # the last attempt still defers the source
                     raise
@@ -121,7 +131,12 @@ class BudgetedClient:
                 },  # may be inf
             )
         # Clamp before building the timedelta: a huge header must not overflow it.
-        self.deferred_until = self._wall_clock() + timedelta(seconds=min(error.retry_after, cap))
+        self._defer(self._wall_clock() + timedelta(seconds=min(error.retry_after, cap)))
+
+    def _defer(self, until: datetime) -> None:
+        """No more requests in this run, nor in any other run on the host (ADR-0010 section 1)."""
+        self.deferred_until = until
+        self._client.pause_host(until)
 
     def _back_off(self, attempt: int, error: SourceRequestError) -> None:
         delay = backoff_delay(attempt, self._rng)

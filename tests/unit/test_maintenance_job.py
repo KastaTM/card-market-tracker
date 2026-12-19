@@ -20,10 +20,10 @@ from card_market_tracker.infrastructure.db.engine import create_db_engine
 from card_market_tracker.infrastructure.db.schedule_state import SqlScheduleStateStore
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError
 from card_market_tracker.infrastructure.sources.config import Schedule
-from card_market_tracker.infrastructure.sources.health import SourceHealth
 from card_market_tracker.infrastructure.sources.scheduler import (
+    STORAGE_ERRORS,
+    Ended,
     Job,
-    MaintenanceJob,
     Scheduler,
     ScheduleState,
 )
@@ -56,26 +56,34 @@ class World:
         self.on_wait: Callable[[], None] = lambda: None
         self.seed = 0
 
-    def attempt(self, _run_id: str, now: datetime) -> bool:
+    def attempt(self, _run_id: str, _stop: threading.Event, count: Callable[[], None]) -> Ended:
+        now = self.now
+        try:
+            count()
+        except STORAGE_ERRORS:
+            self.not_started.append(now)
+            return Ended.RESUMABLE
         self.starts.append(now)
         resumable = self.result()
         if resumable is None:
             self.backups.append(now)
-        return bool(resumable)
+        return Ended.RESUMABLE if resumable else Ended.CLOSED
 
-    def completed_since(self, moment: datetime, now: datetime) -> bool:
-        return any(moment <= stamp <= now for stamp in self.backups)
+    def missing(self, due: datetime, now: datetime) -> list[str]:
+        done = any(due - 15 * MINUTE <= stamp <= now for stamp in self.backups)
+        return [] if done else [JOB]
 
-    def job(self) -> MaintenanceJob:
-        return MaintenanceJob(
+    def job(self) -> Job:
+        return Job(
             JOB,
             DAILY,
             self.attempt,
-            self.completed_since,
-            lambda _error: self.not_started.append(self.now),
+            self.missing,
+            start_delay=15 * MINUTE,
+            start_spread=timedelta(0),
         )
 
-    def serve(self, until: datetime, jobs: tuple[Job, ...] = (), workers: int = 2) -> Scheduler:
+    def serve(self, until: datetime) -> Scheduler:
         """One life of the process, from `self.now` to `until`."""
         stop = threading.Event()
         self.seed += 1
@@ -91,15 +99,13 @@ class World:
             return stop.is_set()
 
         scheduler = Scheduler(
-            jobs,
-            health=SourceHealth,
-            max_concurrent_runs=workers,
+            [self.job()],
+            state=self.store,
+            max_concurrent_runs=2,
             stop_event=stop,
             clock=lambda: self.now,
             wait=wait,
             random=random.Random(self.seed),
-            maintenance=[self.job()],
-            schedule_state=self.store,
         )
         scheduler.run()
         assert scheduler.close(5)
@@ -354,7 +360,13 @@ def test_a_queued_attempt_is_not_counted_when_the_service_stops(engine: Engine) 
     """One worker, busy with a source run: the backup waits its turn and the stop cancels it."""
     world = World(engine, DUE + HOUR, last=DUE - DAY)
     hourly = Schedule(kind="interval", every_seconds=3600, jitter_seconds=0, enabled=True)
-    busy = Job("tcgdex", hourly, lambda _run_id, stop: stop.wait(10))
+
+    def occupy(_run_id: str, stop: threading.Event, _count: Callable[[], None]) -> Ended:
+        stop.wait(10)
+        return Ended.CLOSED
+
+    # It sorts before `maintenance.backup`, so it takes the only worker first.
+    busy = Job("catalog", hourly, occupy, lambda _due, _now: ["catalog"], start_delay=MINUTE)
     stop_at = DUE + 3 * HOUR
     stop = threading.Event()
     started = threading.Event()
@@ -367,14 +379,12 @@ def test_a_queued_attempt_is_not_counted_when_the_service_stops(engine: Engine) 
         return stop.is_set()
 
     scheduler = Scheduler(
-        [busy],
-        health=lambda source: SourceHealth(source, last_started_at=DUE - DAY),
+        [busy, world.job()],
+        state=world.store,
         max_concurrent_runs=1,
         stop_event=stop,
         clock=lambda: world.now,
         wait=wait,
-        maintenance=[world.job()],
-        schedule_state=world.store,
     )
     scheduler.run()
     assert scheduler.close(5)

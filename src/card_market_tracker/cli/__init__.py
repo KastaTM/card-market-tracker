@@ -21,7 +21,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from alembic.util.exc import CommandError as AlembicError
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from card_market_tracker.catalog.money import Money
@@ -32,7 +32,7 @@ from card_market_tracker.infrastructure.db import backup, migrate
 from card_market_tracker.infrastructure.db.engine import create_db_engine, database_path
 from card_market_tracker.infrastructure.db.observations import read_history
 from card_market_tracker.infrastructure.db.source_health import SqlSourceHealthStore
-from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork
+from card_market_tracker.infrastructure.db.unit_of_work import SqlUnitOfWork, read_unit_state
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError, writer_lock
 from card_market_tracker.infrastructure.http import HOST_LIMITER, SourceClient
 from card_market_tracker.infrastructure.logging import (
@@ -58,18 +58,23 @@ from card_market_tracker.infrastructure.sources.framework import (
     stop_on_signals,
 )
 from card_market_tracker.infrastructure.sources.health import (
+    SOURCE_HOSTS,
     DisabledReason,
     SourceHealth,
     disable,
     enable,
+    host_hold,
+    release,
+    siblings_of,
 )
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome
 from card_market_tracker.infrastructure.sources.tcgdex.adapter import TcgdexAdapter
-from card_market_tracker.infrastructure.sources.tcgdex.contract import TcgdexId
+from card_market_tracker.infrastructure.sources.tcgdex.contract import valid_set_codes
 from card_market_tracker.infrastructure.sources.tcgdex.importer import tcgdex_policy
 from card_market_tracker.infrastructure.sources.tcgdex.market import (
     MARKET_SOURCE,
     TcgdexMarketAdapter,
+    missing_sets,
 )
 from card_market_tracker.normalization.catalog_service import CatalogService
 from card_market_tracker.observations.history import HistoryFilter, ProductSeries
@@ -79,6 +84,11 @@ from card_market_tracker.observations.store import StoredObservation, UnknownPro
 
 EXIT_OK, EXIT_UNHEALTHY, EXIT_CONFIG = 0, 1, 2
 log = logging.getLogger(__name__)
+
+
+def utc_now() -> datetime:
+    """The clock of the source commands (tests replace it)."""
+    return datetime.now(UTC)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -105,6 +115,7 @@ def _parser() -> argparse.ArgumentParser:
     importer.add_argument(
         "--set", dest="set_id", type=_set_id, help="one source set ID (default: every set)"
     )
+    _add_budget_flags(importer)
     market = commands.add_parser("market", help="market prices")
     market_commands = market.add_subparsers(dest="market_command")
     fetch = market_commands.add_parser("fetch", help="fetch, map and store market prices")
@@ -112,6 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     fetch.add_argument(
         "--set", dest="set_id", type=_set_id, help="one set code (default: the source's watchlist)"
     )
+    _add_budget_flags(fetch)
     history = commands.add_parser("history", help="stored price history (read only)")
     history_commands = history.add_subparsers(dest="history_command")
     show = history_commands.add_parser("show", help="print a product's prices as JSON")
@@ -129,6 +141,14 @@ def _parser() -> argparse.ArgumentParser:
     for name, text in (("enable", "leave DISABLED"), ("disable", "mark DISABLED (reason OWNER)")):
         sources_commands.add_parser(name, help=text).add_argument("source_id")
     return parser
+
+
+def _add_budget_flags(parser: argparse.ArgumentParser) -> None:
+    """One run's budget instead of the manual one of config/sources.toml (ADR-0005)."""
+    parser.add_argument("--max-requests", type=_positive_int, help="request budget of this run")
+    parser.add_argument(
+        "--max-duration", type=_positive_int, help="time budget of this run, in seconds"
+    )
 
 
 def _set_id(value: str) -> str:
@@ -198,6 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_CONFIG
     if args.command == "catalog" and args.source != "tcgdex" and args.set_id is not None:
         parser.error("--set applies only to --source tcgdex")
+    if args.command == "catalog" and args.source != "tcgdex" and _budget_flags(args):
+        parser.error("--max-requests and --max-duration apply only to --source tcgdex")
     wanted = None
     if args.command == "history":
         try:
@@ -243,16 +265,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _backup_create(settings)
         return _backup_verify(args.file)
     if args.command == "catalog":
-        return _catalog_import(args.source, args.set_id, settings.data_dir)
+        return _catalog_import(args.source, args.set_id, settings.data_dir, _budget_flags(args))
     if args.command == "sources":
         return _sources(args.sources_command, getattr(args, "source_id", None), settings.data_dir)
     if args.command == "market":
-        return _market_fetch(args.source, args.set_id, settings.data_dir)
+        return _market_fetch(args.source, args.set_id, settings.data_dir, _budget_flags(args))
     if wanted is not None:
         return _history_show(args.product_id, wanted, settings.data_dir)
     if args.command == "run":
         return run.serve(settings, client_factory=lambda source: source_client(source))
     return _healthcheck(settings, run_id)
+
+
+def _budget_flags(args: argparse.Namespace) -> dict[str, int]:
+    """The fields of `Budget` given on the command line."""
+    flags = {"max_requests": args.max_requests, "max_duration_seconds": args.max_duration}
+    return {name: value for name, value in flags.items() if value is not None}
 
 
 def _db(subcommand: str, settings: Settings) -> int:
@@ -383,18 +411,28 @@ def _sources(subcommand: str, source_id: str | None, data_dir: Path) -> int:
             rows = []
             for configured_id, config in sorted(configured.items()):
                 schedule = config.schedule
+                health = store.get(configured_id)
+                siblings = [store.get(sibling) for sibling in siblings_of(configured_id)]
+                hold = host_hold([health, *siblings], utc_now())
+                blocked = hold is not None and hold.until is None
                 rows.append(
                     {
-                        **_health_json(store.get(configured_id)),
+                        **_health_json(health),
                         "schedule_enabled": None if schedule is None else schedule.enabled,
+                        "host": SOURCE_HOSTS.get(configured_id),
+                        "host_blocked_by": hold.blocked_by if hold and blocked else None,
                     }
                 )
             print(json.dumps({"sources": rows}))
             return EXIT_OK
         assert source_id is not None
-        now = datetime.now(UTC)
+        now = utc_now()
         with writer_lock(data_dir):  # ADR-0006: a write command refuses while `cmt run` runs
             if subcommand == "enable":
+                # The Owner's explicit release of the host (ADR-0010 section 1): the deferrals of
+                # its other sources end too; a block is lifted only on the source named.
+                for sibling in siblings_of(source_id):
+                    store.update(sibling, lambda health: release(health, now))
                 _, transition = store.update(source_id, lambda health: enable(health, now))
             else:
                 change = lambda health: disable(health, DisabledReason.OWNER, now)  # noqa: E731
@@ -498,19 +536,18 @@ def _value_json(value: StoredObservation) -> dict[str, object]:
 
 
 MARKET_SOURCES = (MARKET_SOURCE,)
-_TCGDEX_ID: TypeAdapter[str] = TypeAdapter(TcgdexId)
 
 
-def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
+def _market_fetch(source: str, set_id: str | None, data_dir: Path, flags: dict[str, int]) -> int:
     """`market fetch` through the runner with the manual budget: validates and maps prices
-    (P02 AC-10) and stores them as daily snapshots (P03 AC-05)."""
-    budget = _manual_budget(source)
+    (P02 AC-10) and stores them as daily snapshots (P03 AC-05). Sets already fetched today
+    (UTC) are skipped without a request (ADR-0010 section 2); no flag bypasses that."""
+    budget = _manual_budget(source, flags)
     if budget is None:
         return EXIT_CONFIG
     listed = [set_id] if set_id else load_sources_config().sources[source].watchlist
-    try:  # each code goes into a URL path: the TCGdex ID rules apply; duplicates fetch once
-        set_ids = tuple(dict.fromkeys(_TCGDEX_ID.validate_python(code) for code in listed))
-    except ValidationError:
+    set_ids = tuple(dict.fromkeys(listed))  # duplicates fetch once
+    if not valid_set_codes(set_ids):  # each code goes into a URL path
         log.error(
             "config.invalid",
             extra={"error_category": ErrorCategory.CONFIG_ERROR, "error": "invalid set code"},
@@ -534,18 +571,24 @@ def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
         )
         return EXIT_UNHEALTHY
     engine = create_db_engine(path)
-    adapter = TcgdexMarketAdapter(CatalogService(CATALOG_AUTHORITIES), set_ids=set_ids)
+    adapter = TcgdexMarketAdapter(
+        CatalogService(CATALOG_AUTHORITIES), set_ids=set_ids, clock=utc_now
+    )
     stop_event = threading.Event()
     try:
         with writer_lock(data_dir), stop_on_signals(stop_event):
-            report = Runner(SqlSourceHealthStore(engine)).run(
+            if not missing_sets(read_unit_state(engine, source), set_ids, utc_now().date()):
+                log.info("market.fetch.skipped", extra={"source": source, "sets": list(set_ids)})
+                print(json.dumps({"status": "skipped", "source": source, "sets": list(set_ids)}))
+                return EXIT_OK
+            report = Runner(SqlSourceHealthStore(engine), clock=utc_now).run(
                 adapter,
                 client_factory=lambda: source_client(source),
                 budget=budget,
                 uow=SqlUnitOfWork(engine),
                 stop_event=stop_event,
             )
-    except (StorageLockError, OSError) as exc:
+    except (StorageLockError, sqlite3.Error, SQLAlchemyError, OSError) as exc:
         log.error(
             "market.fetch.failed",
             extra={
@@ -572,8 +615,9 @@ def _market_fetch(source: str, set_id: str | None, data_dir: Path) -> int:
     return EXIT_UNHEALTHY
 
 
-def _manual_budget(source: str) -> Budget | None:
-    """The source's manual budget from `config/sources.toml` (ADR-0005), or None after
+def _manual_budget(source: str, flags: dict[str, int]) -> Budget | None:
+    """The source's manual budget from `config/sources.toml` (ADR-0005), with the values
+    given on the command line instead of the configured ones, or None after
     logging a `CONFIG_ERROR`: the command then exits 2 before any request (ADR-0006)."""
     try:
         configured = load_sources_config().sources
@@ -592,13 +636,13 @@ def _manual_budget(source: str) -> Budget | None:
             },
         )
         return None
-    return configured[source].budgets.manual
+    return configured[source].budgets.manual.model_copy(update=flags)
 
 
-def _catalog_import(source: str, set_id: str | None, data_dir: Path) -> int:
+def _catalog_import(source: str, set_id: str | None, data_dir: Path, flags: dict[str, int]) -> int:
     budget = None
     if source == "tcgdex":  # the curated file makes no requests: no budget, no health
-        budget = _manual_budget(source)
+        budget = _manual_budget(source, flags)
         if budget is None:
             return EXIT_CONFIG
     path = database_path(data_dir)
@@ -635,7 +679,7 @@ def _run_tcgdex_import(set_id: str | None, budget: Budget, path: Path) -> int:
     stop_event = threading.Event()
     try:
         with stop_on_signals(stop_event):
-            report = Runner(SqlSourceHealthStore(engine)).run(
+            report = Runner(SqlSourceHealthStore(engine), clock=utc_now).run(
                 adapter,
                 client_factory=lambda: source_client(source),
                 budget=budget,

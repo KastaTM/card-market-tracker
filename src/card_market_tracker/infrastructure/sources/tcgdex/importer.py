@@ -138,12 +138,14 @@ class TcgdexImporter:
         check_stop: Callable[[], None] = _no_stop,
         record_duration: bool = True,
         skip_unchanged: bool = False,
+        totals: ImportCounts | None = None,
     ) -> ImportCounts:
         """Import one set or every set. On the framework, `unit` and `check_stop` come from
         the run context and the runner records the duration (`record_duration=False`).
-        `skip_unchanged` skips listed sets whose fingerprint matches the stored one."""
+        `skip_unchanged` skips listed sets whose fingerprint matches the stored one. Each
+        stored set is added to `totals`, so the caller can read it if the run fails."""
         started = time.monotonic()
-        totals = ImportCounts()
+        totals = ImportCounts() if totals is None else totals
         status = "failed"
         try:
             listed: dict[str, str | None] = {set_id: None} if set_id else self._listed_sets()

@@ -6,9 +6,10 @@ lock. The loop never sleeps for a precomputed duration: it wakes at least every
 60 s and recomputes from the UTC wall clock, so a clock jump after NTP sync is
 picked up within a minute. Built-in job: `metrics_snapshot` every 15 minutes.
 
-Maintenance jobs (the backup) follow the periods of ADR-0010 section 3: a period runs from
-a due time minus jitter to the next one, and takes at most 4 attempts, counted in
-`schedule_state` so that a restart cannot reset them.
+Every job, source or maintenance, follows the periods of ADR-0010 section 3: a period
+belongs to one due time and takes at most 4 attempts, counted in `schedule_state` so
+that a restart cannot reset them. It is done when the job says that nothing is missing,
+or when it is closed. What differs between jobs is in `Job`.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from concurrent.futures import wait as wait_futures
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Protocol
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -31,8 +33,14 @@ from card_market_tracker.infrastructure import metrics
 from card_market_tracker.infrastructure.db.write_lock import StorageLockError
 from card_market_tracker.infrastructure.logging import ErrorCategory, new_run_id
 from card_market_tracker.infrastructure.sources.config import Schedule
-from card_market_tracker.infrastructure.sources.framework import HealthStore, log_system_events
+from card_market_tracker.infrastructure.sources.framework import (
+    HealthStore,
+    RunReport,
+    log_system_events,
+)
 from card_market_tracker.infrastructure.sources.health import (
+    SOURCE_HOSTS,
+    HostHold,
     SourceHealth,
     Transition,
     record_outcome,
@@ -49,15 +57,24 @@ CLOCK_JUMP = timedelta(seconds=WAKE_SECONDS)  # a backward step larger than this
 MAX_ATTEMPTS = 4  # per period: the first and at most 3 resumes (ADR-0010 section 3)
 RESUME_AFTER = tuple(timedelta(minutes=minutes) for minutes in (10, 30, 90))
 RESUME_SPREAD = timedelta(seconds=60)
-MAINTENANCE_DELAY = timedelta(minutes=15)  # after start-up: the source catch-ups go first
+CLOCK_RECHECK = timedelta(minutes=10)  # a job held by an untrusted clock looks again
+STORAGE_ERRORS = (StorageLockError, sqlite3.Error, SQLAlchemyError)
+# A failed run worth another attempt in its period (ADR-0010 section 3).
+RESUMABLE = frozenset(
+    {
+        ErrorCategory.NETWORK_ERROR,
+        ErrorCategory.SOURCE_UNAVAILABLE,
+        ErrorCategory.STORAGE_ERROR,
+        ErrorCategory.INTERNAL_ERROR,
+        ErrorCategory.BUDGET_EXCEEDED,
+    }
+)
 
 
 def due_at_or_before(schedule: Schedule, now: datetime) -> datetime:
     """The latest due time not after `now`."""
     if schedule.kind == "daily":
-        assert schedule.at is not None
-        hour, minute = map(int, schedule.at.split(":"))
-        today = now.astimezone(UTC).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        today = _daily_due(schedule, now)
         return today if today <= now else today - timedelta(days=1)
     assert schedule.every_seconds is not None
     every = timedelta(seconds=schedule.every_seconds)
@@ -73,41 +90,95 @@ def due_after(schedule: Schedule, moment: datetime) -> datetime:
     return latest + timedelta(seconds=schedule.every_seconds)
 
 
-def _done(due: datetime, last_started: datetime | None, jitter: timedelta) -> bool:
-    """ADR-0006: a due time counts as done if a run started at or after `due - jitter`."""
-    return last_started is not None and last_started >= due - jitter
+def _daily_due(schedule: Schedule, now: datetime) -> datetime:
+    """The due time of a daily schedule on the UTC day of `now`."""
+    assert schedule.at is not None
+    hour, minute = map(int, schedule.at.split(":"))
+    return now.astimezone(UTC).replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+class Ended(StrEnum):
+    """How an attempt ended, for the period it belongs to."""
+
+    CLOSED = "closed"  # done, or not worth another attempt
+    RESUMABLE = "resumable"
+    HELD = "held"  # refused by the host gate after the scheduler's own check: look again
+    SKIPPED = "skipped"  # the source is DISABLED: not an attempt
+
+
+def ended(report: RunReport, counted: bool) -> Ended:
+    """What a source run means for its period (ADR-0010 section 3)."""
+    if report.outcome is RunOutcome.SKIPPED_DISABLED:
+        return Ended.SKIPPED
+    if report.outcome is RunOutcome.ABORTED_SHUTDOWN:
+        return Ended.RESUMABLE
+    refused = report.category in (ErrorCategory.ACCESS_BLOCKED, ErrorCategory.RATE_LIMITED)
+    if report.outcome is RunOutcome.FAILED and refused and not counted:
+        return Ended.HELD
+    if report.outcome is RunOutcome.FAILED and report.category in RESUMABLE:
+        return Ended.RESUMABLE
+    return Ended.CLOSED
+
+
+def _never(_now: datetime) -> bool:
+    return False
+
+
+def _no_hold(_now: datetime) -> HostHold | None:
+    return None
 
 
 @dataclass(frozen=True)
 class Job:
-    """One enabled schedule. `run(run_id, stop_event)` makes one run through the Runner."""
+    """One enabled schedule: a source, or a maintenance job (no health, no requests).
 
-    source_id: str
-    schedule: Schedule
-    run: Callable[[str, threading.Event], object]
-
-
-@dataclass(frozen=True)
-class MaintenanceJob:
-    """A scheduled job that is not a source (ADR-0010 section 5): no health, no requests.
-
-    `run(run_id, now)` returns True when it failed in a way worth another attempt.
-    `completed_since(moment, now)` is the job's own proof that the work was done.
-    `not_started(error)` reports an attempt that could not be counted, so it did not run."""
+    - `run(run_id, stop_event, count)` makes one attempt. It calls `count()` when the attempt
+      starts, after any gate and before any work; an attempt that cannot be counted must not
+      do its work.
+    - `missing(due, now)` names what the period of `due` still lacks; empty means done.
+    - `start_delay` and `start_spread`: a missed or interrupted period runs this long after
+      start-up, plus `U[0, start_spread]`.
+    - `latest_start`: set for a job whose period is the UTC day of its due time (the market):
+      how long after midnight an attempt may still start. Otherwise a period runs from a
+      due time minus jitter to the next one.
+    - `waits_first(now)`: nothing to catch up, e.g. a source that never ran.
+    - `hold(now)`: the block or deferral of the source's host.
+    - `clock_behind(now)`: the wall clock cannot be trusted to date this job's work.
+    """
 
     job_id: str
     schedule: Schedule
-    run: Callable[[str, datetime], bool]
-    completed_since: Callable[[datetime, datetime], bool]
-    not_started: Callable[[Exception], None]
+    run: Callable[[str, threading.Event, Callable[[], None]], Ended]
+    missing: Callable[[datetime, datetime], list[str]]
+    start_delay: timedelta = MISSED_RUN_DELAY
+    start_spread: timedelta | None = None  # None: the schedule's jitter
+    latest_start: timedelta | None = None
+    waits_first: Callable[[datetime], bool] = _never
+    hold: Callable[[datetime], HostHold | None] = _no_hold
+    clock_behind: Callable[[datetime], bool] = _never
 
     @property
     def jitter(self) -> timedelta:
         return timedelta(seconds=self.schedule.jitter_seconds)
 
     def period(self, now: datetime) -> datetime:
-        """The due time whose period holds `now`: it starts at the due time minus jitter."""
+        """The due time whose period holds `now`."""
+        if self.latest_start is not None:
+            return _daily_due(self.schedule, now)
         return due_at_or_before(self.schedule, now + self.jitter)
+
+    def keeps_day(self, due: datetime, moment: datetime) -> bool:
+        """False only for a UTC-day job whose day would be lost by starting at `moment`."""
+        return self.latest_start is None or self.may_start(due, moment)
+
+    def may_start(self, due: datetime, moment: datetime) -> bool:
+        """An attempt for `due` may start at `moment`, as far as the end of its period goes."""
+        if self.period(moment) != due:
+            return False
+        if self.latest_start is None:
+            return True
+        midnight = due.replace(hour=0, minute=0)
+        return moment <= midnight + self.latest_start
 
 
 @dataclass(frozen=True)
@@ -130,8 +201,8 @@ class ScheduleStore(Protocol):
 
 def record_interrupted(store: HealthStore, sources: Iterable[str], now: datetime) -> None:
     """A run that started and never finished (crash, OOM kill, power loss) is recorded as
-    `FAILED` / `INTERNAL_ERROR`, reason `interrupted`. It is not rerun before its next due
-    time, so a run that kills the process is retried once per period, not in a loop."""
+    `FAILED` / `INTERNAL_ERROR`, reason `interrupted`. The scheduler resumes it within the
+    attempt limit of its period, so a run that kills the process cannot loop."""
     for source in sources:
         health = store.get(source)
         started, finished = health.last_started_at, health.last_finished_at
@@ -159,31 +230,25 @@ class Scheduler:
         self,
         jobs: Iterable[Job],
         *,
-        health: Callable[[str], SourceHealth],
+        state: ScheduleStore,
         max_concurrent_runs: int,
         stop_event: threading.Event,
         clock: Callable[[], datetime],
         wait: Callable[[float], object] | None = None,
         random: random_module.Random | None = None,
-        maintenance: Iterable[MaintenanceJob] = (),
-        schedule_state: ScheduleStore | None = None,
     ) -> None:
-        self._jobs = {job.source_id: job for job in jobs}
-        self._maintenance = {job.job_id: job for job in maintenance}
-        if self._maintenance and schedule_state is None:
-            raise ValueError("maintenance jobs need a schedule_state store")
-        self._state = schedule_state
-        self._resumes: dict[str, datetime] = {}  # planned by a worker, read by the loop
-        # (period, attempts) seen by this process: the limit also holds if nothing can be stored.
-        self._attempts: dict[str, tuple[datetime, int]] = {}
-        self._health, self._stop, self._clock = health, stop_event, clock
+        self._jobs = {job.job_id: job for job in jobs}
+        self._state, self._stop, self._clock = state, stop_event, clock
         self._wait = wait or stop_event.wait
         self._random = random or random_module.Random()
         self._pool = ThreadPoolExecutor(max_concurrent_runs, thread_name_prefix="cmt-run")
         self._futures: set[Future[None]] = set()
-        self._running: dict[str, str] = {}  # source or maintenance job -> run_id
-        self._last_started: dict[str, datetime | None] = {}
+        self._running: dict[str, str] = {}  # job -> run_id
         self._plans: dict[str, datetime] = {}
+        self._planned_due: dict[str, datetime] = {}  # the period each plan is for
+        self._resumes: dict[str, datetime] = {}  # planned by a worker, read by the loop
+        # (period, attempts) seen by this process: the limit also holds if nothing can be stored.
+        self._attempts: dict[str, tuple[datetime, int]] = {}
         self._lock = threading.Lock()
 
     # Planning ---------------------------------------------------------------------------
@@ -192,25 +257,71 @@ class Scheduler:
         seconds = self._random.uniform(low.total_seconds(), high.total_seconds())
         return timedelta(seconds=seconds)
 
-    def _next_plan(self, job: Job, now: datetime) -> datetime:
-        """The next due time that is not done, plus a fresh offset in `[-jitter, +jitter]`;
-        at once if that time has already passed."""
-        jitter = timedelta(seconds=job.schedule.jitter_seconds)
-        due = due_after(job.schedule, now)
-        while _done(due, self._last_started.get(job.source_id), jitter):
-            due = due_after(job.schedule, due)
-        return max(due + self._offset(-jitter, jitter), now)
+    def _plan(self, job: Job, run_at: datetime) -> None:
+        self._plans[job.job_id] = run_at
+        self._planned_due[job.job_id] = job.period(run_at)
+        log.info("schedule.planned", extra={"job": job.job_id, "run_at": run_at.isoformat()})
 
-    def _first_plan(self, job: Job, now: datetime) -> datetime:
-        last = self._health(job.source_id).last_started_at
-        self._last_started[job.source_id] = last
-        jitter = timedelta(seconds=job.schedule.jitter_seconds)
-        if last is None:  # first start: the next due time
-            return self._next_plan(job, now)
-        if _done(due_at_or_before(job.schedule, now), last, jitter):
-            return self._next_plan(job, now)
-        # Missed runs collapse into one, 60 s after start-up plus `[0, +jitter]`.
-        return now + MISSED_RUN_DELAY + self._offset(timedelta(0), jitter)
+    def _planned_time(self, job: Job, due: datetime, now: datetime) -> datetime:
+        """`due` plus a fresh offset in `[-jitter, +jitter]`; at once if that has passed."""
+        return max(due + self._offset(-job.jitter, job.jitter), now)
+
+    def _plan_after(self, job: Job, due: datetime, now: datetime) -> None:
+        """Plan the next period after that of `due`."""
+        self._plan(job, self._planned_time(job, due_after(job.schedule, due), now))
+
+    def _first_plan(self, job: Job, now: datetime) -> None:
+        """At start-up, and after the clock was corrected backwards."""
+        if job.waits_first(now):
+            self._plan_after(job, due_at_or_before(job.schedule, now), now)
+            return
+        due = job.period(now)
+        done = self._done(job, due, now)
+        # The latest due time may be one period behind, when `now` is in the jitter window.
+        latest = due if job.latest_start is not None else due_at_or_before(job.schedule, now)
+        missed = latest <= now and not self._done(job, latest, now)
+        state = self._stored(job)
+        cut_short = state is not None and state.period_due_at == due and not done
+        if missed or cut_short:
+            spread = job.jitter if job.start_spread is None else job.start_spread
+            run_at = now + job.start_delay
+            if job.keeps_day(due, run_at):
+                later = run_at + self._offset(timedelta(0), spread)
+                self._plan(job, later if job.keeps_day(due, later) else run_at)
+                return
+            self._log_lost(job, due, now)
+            self._plan_after(job, due, now)
+        elif done:
+            self._plan_after(job, due, now)
+        else:
+            self._plan(job, self._planned_time(job, due, now))
+
+    def _stored(self, job: Job) -> ScheduleState | None:
+        """The stored state; None if it cannot be read: the attempt then reports the failure,
+        and the loop, which also runs the other jobs, goes on."""
+        try:
+            return self._state.get(job.job_id)
+        except STORAGE_ERRORS as error:
+            self._log_state_failed(job, error)
+            return None
+
+    def _missing(self, job: Job, due: datetime, now: datetime) -> list[str]:
+        """What the period lacks; everything, if that cannot be read."""
+        try:
+            return job.missing(due, now)
+        except STORAGE_ERRORS as error:
+            self._log_state_failed(job, error)
+            return [job.job_id]
+
+    def _done(self, job: Job, due: datetime, now: datetime) -> bool:
+        """The work is there, or the period is closed: a restart does not open it again."""
+        state = self._stored(job)
+        closed = (
+            state is not None
+            and state.period_due_at == due
+            and (state.closed_at is not None or state.attempts >= MAX_ATTEMPTS)
+        )
+        return closed or not self._missing(job, due, now)
 
     def plans(self) -> dict[str, datetime]:
         return dict(self._plans)
@@ -226,13 +337,7 @@ class Scheduler:
         """Plan every job, then loop until the stop event is set."""
         now = self._clock()
         for job in self._jobs.values():
-            self._plans[job.source_id] = self._first_plan(job, now)
-            log.info(
-                "schedule.planned",
-                extra={"source": job.source_id, "run_at": self._plans[job.source_id].isoformat()},
-            )
-        for job_id, maintenance in self._maintenance.items():
-            self._plan_maintenance(job_id, self._first_maintenance_plan(maintenance, now))
+            self._first_plan(job, now)
         next_metrics = now + METRICS_EVERY
         previous = now
         while not self._stop.is_set():
@@ -245,14 +350,10 @@ class Scheduler:
             for job_id, resume_at in resumes.items():
                 # Never later than the longest spacing: the clock may have been corrected since.
                 latest = now + RESUME_AFTER[-1] + RESUME_SPREAD
-                self._plan_maintenance(job_id, min(resume_at, latest))
-            for source, planned in sorted(self._plans.items()):
-                if planned > now:
-                    continue
-                if source in self._maintenance:
-                    self._maintenance_due(self._maintenance[source], now)
-                else:
-                    self._due(self._jobs[source], now)
+                self._plan(self._jobs[job_id], min(resume_at, latest))
+            for job_id, planned in sorted(self._plans.items()):
+                if planned <= now:
+                    self._due(self._jobs[job_id], now)
             if now >= next_metrics:
                 log.info("metrics_snapshot", extra={"metrics": metrics.snapshot()})
                 while next_metrics <= now:
@@ -261,196 +362,178 @@ class Scheduler:
             self._wait(min(max((wake - now).total_seconds(), 0.0), WAKE_SECONDS))
 
     def _clock_went_back(self, previous: datetime, now: datetime) -> datetime:
-        """A clock that booted ahead and was corrected backwards (NTP): plans and start
-        times made on the wrong clock would delay runs by the jump, so plan again from
-        now. A forward jump needs nothing: overdue plans simply start."""
+        """A clock that booted ahead and was corrected backwards (NTP): plans made on the
+        wrong clock would delay runs by the jump, so plan again from now. A forward jump
+        needs nothing: overdue plans simply start."""
         log.warning(
             "scheduler.clock_jumped_back",
             extra={"from": previous.isoformat(), "to": now.isoformat()},
         )
-        for source, job in self._jobs.items():
-            last = self._last_started.get(source)
-            if last is not None and last > now:
-                self._last_started[source] = now
-            with self._lock:
-                running = source in self._running
-            if not running:
-                self._plans[source] = self._next_plan(job, now)
         with self._lock:
-            self._resumes.clear()  # planned on the wrong clock
-        for job_id, maintenance in self._maintenance.items():
-            self._plan_maintenance(job_id, self._first_maintenance_plan(maintenance, now))
+            self._resumes.clear()
+        for job in self._jobs.values():
+            self._first_plan(job, now)
         return now + METRICS_EVERY
 
     def _due(self, job: Job, now: datetime) -> None:
-        source = job.source_id
+        due = job.period(now)
+        planned_for = self._planned_due[job.job_id]
+        if planned_for < due:  # the planned period ended while the PC slept
+            self._log_skipped_period(job, planned_for, now)
+            if now < due - job.jitter:  # a UTC-day period whose window has not opened yet
+                self._plan(job, self._planned_time(job, due, now))
+                return
         with self._lock:
-            running = self._running.get(source)
-        if running is not None:  # the same source never runs twice at once
-            log.warning("schedule.skipped_overlap", extra={"source": source, "run_id": running})
-            self._plans[source] = self._next_plan(job, now)
+            running = self._running.get(job.job_id)
+        if running is not None:  # the same job never runs twice at once
+            log.warning("schedule.skipped_overlap", extra={"job": job.job_id, "run_id": running})
+            self._plan_after(job, due, now)
             return
-        allowed = self._health(source).next_allowed_at
-        if allowed is not None and allowed > now:  # a long `Retry-After` (ADR-0005)
-            log.info(
-                "schedule.deferred",
-                extra={"source": source, "next_allowed_at": allowed.isoformat()},
-            )
-            self._plans[source] = allowed
+        if self._done(job, due, now):  # e.g. a manual run or backup did the work meanwhile
+            self._plan_after(job, due, now)
+            return
+        if not job.may_start(due, now):
+            self._log_lost(job, due, now)
+            self._plan_after(job, due, now)
+            return
+        if self._held(job, due, now):
             return
         run_id = new_run_id()
         with self._lock:
-            self._running[source] = run_id
-        self._last_started[source] = now
-        self._plans[source] = self._next_plan(job, now)
-        log.info(
-            "schedule.run.submitted",
-            extra={
-                "source": source,
-                "run_id": run_id,
-                "next_run_at": self._plans[source].isoformat(),
-            },
-        )
-        self._submit(self._execute, job, run_id)
-
-    def _submit[J](self, execute: Callable[[J, str], None], job: J, run_id: str) -> None:
+            self._running[job.job_id] = run_id
+        self._plan_after(job, due, now)
+        log.info("schedule.run.submitted", extra={"job": job.job_id, "run_id": run_id})
         # The worker logs under the run_id that `new_run_id` has just set here.
-        future = self._pool.submit(copy_context().run, execute, job, run_id)
+        future = self._pool.submit(copy_context().run, self._attempt, job, run_id)
         with self._lock:
             self._futures.add(future)
         future.add_done_callback(self._forget)
+
+    def _held(self, job: Job, due: datetime, now: datetime) -> bool:
+        """Hold the job back for its host or the clock, and plan when to look again. None of
+        this is an attempt (ADR-0010 section 1)."""
+        if job.clock_behind(now):
+            log.error(
+                "market.clock_blocked",
+                extra={"job": job.job_id, "error_category": ErrorCategory.STORAGE_ERROR},
+            )
+            self._plan_at_or_after(job, due, now + CLOCK_RECHECK, now)
+            return True
+        try:
+            hold = job.hold(now)
+        except STORAGE_ERRORS as error:  # the run's own gate reads it again, and fails
+            self._log_state_failed(job, error)
+            return False
+        if hold is None:
+            return False
+        extra: dict[str, object] = {
+            "job": job.job_id,
+            "host": SOURCE_HOSTS.get(job.job_id),
+            "blocked_by": hold.blocked_by,
+        }
+        if hold.until is None:
+            log.warning("schedule.host_blocked", extra=extra)
+            self._log_lost(job, due, now)
+            self._plan_after(job, due, now)
+        else:
+            extra["next_allowed_at"] = hold.until.isoformat()
+            log.info("schedule.deferred", extra=extra)
+            self._plan_at_or_after(job, due, hold.until, now)
+        return True
+
+    def _plan_at_or_after(self, job: Job, due: datetime, moment: datetime, now: datetime) -> None:
+        """Plan at `moment`; a UTC-day job that cannot start then loses the day."""
+        if not job.may_start(due, moment):
+            self._log_lost(job, due, now)
+        if job.keeps_day(due, moment):
+            self._plan(job, moment)
+        else:
+            self._plan_after(job, due, now)
 
     def _forget(self, future: Future[None]) -> None:
         with self._lock:
             self._futures.discard(future)
 
-    def _execute(self, job: Job, run_id: str) -> None:
-        try:
-            job.run(run_id, self._stop)
-        except Exception as error:  # the Runner never raises; this guards the wiring
-            self._log_crash(job.source_id, run_id, error)
-        finally:
-            with self._lock:
-                self._running.pop(job.source_id, None)
+    # Attempts (in a worker) -------------------------------------------------------------
 
-    def _log_crash(self, source: str, run_id: str, error: Exception) -> None:
-        log.error(
-            "schedule.run.crashed",
-            extra={
-                "source": source,
-                "run_id": run_id,
-                "error_category": ErrorCategory.INTERNAL_ERROR,
-                "error": str(error),
-            },
-        )
-
-    # Maintenance jobs (ADR-0010 sections 3 to 5) ----------------------------------------
-
-    def _plan_maintenance(self, job_id: str, run_at: datetime) -> None:
-        self._plans[job_id] = run_at
-        log.info("schedule.planned", extra={"job": job_id, "run_at": run_at.isoformat()})
-
-    def _plan_after(self, job: MaintenanceJob, due: datetime, now: datetime) -> datetime:
-        """The planned time of the period after `due`, with a fresh offset."""
-        offset = self._offset(-job.jitter, job.jitter)
-        return max(due_after(job.schedule, due) + offset, now)
-
-    def _stored(self, job: MaintenanceJob) -> ScheduleState | None:
-        """The stored state; None if it cannot be read: the attempt then reports the failure,
-        and the loop, which also runs the sources, goes on."""
-        assert self._state is not None
-        try:
-            return self._state.get(job.job_id)
-        except (sqlite3.Error, SQLAlchemyError) as error:
-            self._log_state_failed(job, error)
-            return None
-
-    def _period_done(self, job: MaintenanceJob, due: datetime, now: datetime) -> bool:
-        """The work is there, or the period is closed: a restart does not open it again."""
-        state = self._stored(job)
-        closed = (
-            state is not None
-            and state.period_due_at == due
-            and (state.closed_at is not None or state.attempts >= MAX_ATTEMPTS)
-        )
-        return closed or job.completed_since(due - job.jitter, now)
-
-    def _first_maintenance_plan(self, job: MaintenanceJob, now: datetime) -> datetime:
-        """15 minutes after start-up if the latest due time is not done, whatever the day, or
-        if an attempt of the period in progress was cut short; else the planned time."""
-        latest, current = due_at_or_before(job.schedule, now), job.period(now)
-        state = self._stored(job)
-        started = state is not None and state.period_due_at == current
-        current_done = self._period_done(job, current, now)
-        if not self._period_done(job, latest, now) or (started and not current_done):
-            return now + MAINTENANCE_DELAY
-        if current_done:
-            return self._plan_after(job, current, now)
-        return max(current + self._offset(-job.jitter, job.jitter), now)  # it has just begun
-
-    def _maintenance_due(self, job: MaintenanceJob, now: datetime) -> None:
-        due = job.period(now)
-        with self._lock:
-            running = self._running.get(job.job_id)
-        self._plans[job.job_id] = self._plan_after(job, due, now)
-        if running is not None:
-            log.warning("schedule.skipped_overlap", extra={"job": job.job_id, "run_id": running})
-            return
-        if self._period_done(job, due, now):  # e.g. `cmt backup create` ran meanwhile
-            return
-        run_id = new_run_id()
-        with self._lock:
-            self._running[job.job_id] = run_id
-        log.info("schedule.run.submitted", extra={"job": job.job_id, "run_id": run_id})
-        self._submit(self._attempt, job, run_id)
-
-    def _attempt(self, job: MaintenanceJob, run_id: str) -> None:
-        """One attempt, in a worker: count it, run it, then close its period or plan a resume."""
-        assert self._state is not None
+    def _attempt(self, job: Job, run_id: str) -> None:
+        """One attempt: run it, then close its period or plan a resume."""
         try:
             if self._stop.is_set():
                 return
             now = self._clock()
             due = job.period(now)
-            before = self._stored(job)
             known_due, known = self._attempts.get(job.job_id, (due, 0))
             attempts = known + 1 if known_due == due else 1
-            try:
+
+            def count() -> None:
+                nonlocal attempts
+                before = self._stored(job)
                 attempts = self._state.start_attempt(job.job_id, due, now).attempts
-            except (StorageLockError, sqlite3.Error, SQLAlchemyError) as error:
-                # Not counted, so not run: a crash loop could repeat it without limit.
-                job.not_started(error)
-                resumable = True
-            else:
                 if before is not None and before.period_due_at < due and before.closed_at is None:
-                    self._log_if_lost(job, before.period_due_at, now)
-                resumable = self._run_maintenance(job, run_id, now)
+                    self._log_lost(job, before.period_due_at, now)
+
+            result = self._run(job, run_id, count)
+            if result is Ended.SKIPPED:
+                return
+            if result is Ended.HELD:
+                self._resume(job, self._clock())
+                return
             self._attempts[job.job_id] = (due, attempts)
             end = self._clock()
-            if resumable and attempts < MAX_ATTEMPTS:
+            if result is Ended.RESUMABLE and attempts < MAX_ATTEMPTS:
                 spread = self._offset(timedelta(0), RESUME_SPREAD)
                 resume_at = end + RESUME_AFTER[attempts - 1] + spread
-                if job.period(resume_at) == due:
-                    with self._lock:
-                        self._resumes[job.job_id] = resume_at
+                if job.may_start(due, resume_at):
+                    self._resume(job, resume_at)
                     return
-            self._log_if_lost(job, due, end)
+            self._log_lost(job, due, end)
             try:
                 self._state.close(job.job_id, due, end)
-            except (StorageLockError, sqlite3.Error, SQLAlchemyError) as error:
+            except STORAGE_ERRORS as error:
                 self._log_state_failed(job, error)  # at worst, a restart tries again
         finally:
             with self._lock:
                 self._running.pop(job.job_id, None)
 
-    def _run_maintenance(self, job: MaintenanceJob, run_id: str, now: datetime) -> bool:
+    def _run(self, job: Job, run_id: str, count: Callable[[], None]) -> Ended:
         try:
-            return job.run(run_id, now)
-        except Exception as error:  # the job reports its own failures; this guards the wiring
-            self._log_crash(job.job_id, run_id, error)
-            return False
+            return job.run(run_id, self._stop, count)
+        except Exception as error:  # jobs report their own failures; this guards the wiring
+            log.error(
+                "schedule.run.crashed",
+                extra={
+                    "job": job.job_id,
+                    "run_id": run_id,
+                    "error_category": ErrorCategory.INTERNAL_ERROR,
+                    "error": str(error),
+                },
+            )
+            return Ended.CLOSED
 
-    def _log_state_failed(self, job: MaintenanceJob, error: Exception) -> None:
+    def _resume(self, job: Job, resume_at: datetime) -> None:
+        with self._lock:
+            self._resumes[job.job_id] = resume_at
+
+    # Logs -------------------------------------------------------------------------------
+
+    def _log_lost(self, job: Job, due: datetime, now: datetime) -> None:
+        """Log a period that ends with work missing."""
+        missing = self._missing(job, due, now)
+        if missing:
+            log.warning(
+                "schedule.period_lost",
+                extra={"job": job.job_id, "period_due_at": due.isoformat(), "missing": missing},
+            )
+
+    def _log_skipped_period(self, job: Job, due: datetime, now: datetime) -> None:
+        """A planned period that passed without any attempt. One with an open row is logged
+        by the next attempt, which also covers a restart."""
+        state = self._stored(job)
+        if state is None or state.period_due_at != due:
+            self._log_lost(job, due, now)
+
+    def _log_state_failed(self, job: Job, error: Exception) -> None:
         log.error(
             "schedule.state_failed",
             extra={
@@ -459,13 +542,6 @@ class Scheduler:
                 "error": str(error),
             },
         )
-
-    def _log_if_lost(self, job: MaintenanceJob, due: datetime, now: datetime) -> None:
-        if not job.completed_since(due - job.jitter, now):
-            log.warning(
-                "schedule.period_lost",
-                extra={"job": job.job_id, "period_due_at": due.isoformat()},
-            )
 
     def close(self, grace_seconds: float) -> bool:
         """Stop taking runs and wait up to `grace_seconds` for the running ones.

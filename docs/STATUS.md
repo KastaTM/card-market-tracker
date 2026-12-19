@@ -11,8 +11,8 @@ Next action: Executor starts INC-03-01, INC-03-02 and INC-03-03, one at a time. 
 | INC-03-05 — Persist market observations | A | merged | [#66](https://github.com/KastaTM/card-market-tracker/pull/66) | Live run of `me04` in the PR |
 | INC-03-06 — `ANOMALOUS_INPUT` check | B | merged | [#67](https://github.com/KastaTM/card-market-tracker/pull/67) | With the scope change below |
 | INC-03-07 — Historical queries and `cmt history` | B | merged | [#68](https://github.com/KastaTM/card-market-tracker/pull/68) | |
-| INC-03-08 — Backups: create, verify, rotate, schedule, restore | A | in review | [#69](https://github.com/KastaTM/card-market-tracker/pull/69) | Opened TD-022 |
-| INC-03-09 — Host blocking and market schedule | A | planned | | After INC-03-03, INC-03-06, OD-13 |
+| INC-03-08 — Backups: create, verify, rotate, schedule, restore | A | merged | [#69](https://github.com/KastaTM/card-market-tracker/pull/69) | Opened TD-022 |
+| INC-03-09 — Host blocking and market schedule | A | in review | [#70](https://github.com/KastaTM/card-market-tracker/pull/70) | Closed TD-017, TD-019 |
 | INC-03-10 — Pi deployment package | A | planned | | After INC-03-08 |
 | INC-03-11 — PC service: scripts, log file, runbook | A | planned | | After INC-03-07, INC-03-08, INC-03-09 |
 | O-1 — Owner: install on the PC, 3 days of snapshots, restore drill | Owner | planned | | After INC-03-11 |

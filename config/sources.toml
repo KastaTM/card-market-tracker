@@ -32,10 +32,8 @@ at = "04:00"
 jitter_seconds = 900
 enabled = true
 
-# Market schedule (AC-11): ships disabled. TCGdex pricing (OD-07, Owner 2026-12-14) is
-# fetched manually with `cmt market fetch` (docs/sources/tcgdex-market.md); the cadence,
-# the watchlist and TD-019 are Owner decisions before this schedule is enabled. `cmt run`
-# refuses to start with it enabled: the scheduler has no job for this source yet.
+# TCGdex pricing (OD-07, Owner 2026-12-14): the watchlist only, each set at most once per
+# UTC day, at most 1 request/s (docs/sources/tcgdex-market.md, ADR-0010 section 2).
 [sources.tcgdex-market.budgets.scheduled]
 max_requests = 1200
 max_duration_seconds = 1800
@@ -44,12 +42,13 @@ max_duration_seconds = 1800
 max_requests = 1200
 max_duration_seconds = 1800
 
-# `cmt market fetch` without --set reads this list of set codes; empty until the Owner picks them.
+# OD-14 (Owner, 2026-12-15): 6 sets, 931 cards, daily at 13:15 UTC ± 15 min. Cardmarket
+# prices reach TCGdex around 12:30 UTC. `cmt market fetch` without --set reads it too.
 [sources.tcgdex-market]
-watchlist = []
+watchlist = ["me06", "me05", "me04", "30th", "sv08.5", "sv03.5"]
 
 [sources.tcgdex-market.schedule]
 kind = "daily"
 at = "13:15"
 jitter_seconds = 900
-enabled = false
+enabled = true

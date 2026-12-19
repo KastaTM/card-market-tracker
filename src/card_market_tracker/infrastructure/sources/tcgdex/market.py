@@ -21,14 +21,20 @@ Mapping (Owner decisions, 2026-12-14):
   that links it marks the candidate `LINKED`, and its history follows (ADR-0008 §5).
 
 One card is one unit with the `continue` policy: a bad card is counted and the run
-goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`.
+goes on (and ends `FAILED`). A run that finds no price at all is `EMPTY_RESULT`. The
+listing of a set is a unit too, so an unknown set does not end the run.
+
+**Daily guard** (ADR-0010 section 2, OD-07): within one data folder, the source answers for
+each card at most once per fetch day, the UTC date of the request. A card is marked in
+`source_unit_state` once the source has answered, whatever happens after; a set is marked
+when every card it lists is, or when its listing failed. Marked units are skipped.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import Counter as Tally
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -101,10 +107,44 @@ class MarketCounts:
     conflicting: int = 0  # that day held another amount, which stays
     flagged: int = 0  # stored prices flagged `ANOMALOUS_INPUT` (ADR-0008 §7)
     lasting_moves: int = 0  # stored prices accepted as a lasting move
+    guarded_sets: int = 0  # already fetched today: no request
+    guarded_cards: int = 0  # in a set fetched only in part today: no request
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class DailyMarks:
+    """What the source has already answered for, by fetch day (ADR-0010 section 2)."""
+
+    def __init__(self, marks: dict[str, str]) -> None:
+        self._marks = marks
+
+    def done(self, unit: str, day: date) -> bool:
+        """Marked for `day`, or for the next one: the clock went back, or a run crossed
+        midnight. A later mark comes from a clock that ran far ahead and is ignored."""
+        return self._marks.get(unit) in (day.isoformat(), (day + timedelta(days=1)).isoformat())
+
+    def add(self, unit: str, day: date) -> None:
+        self._marks[unit] = day.isoformat()
+
+    def warn_future(self, day: date) -> None:
+        limit = (day + timedelta(days=1)).isoformat()
+        ahead = sorted(unit for unit, marked in self._marks.items() if marked > limit)
+        if ahead:
+            log.warning(
+                "market.guard.future_mark",
+                extra={"source": MARKET_SOURCE, "units": len(ahead), "first_unit": ahead[0]},
+            )
+
+
+def missing_sets(marks: dict[str, str], set_ids: Iterable[str], day: date) -> list[str]:
+    """The sets not done on the fetch day `day`: the completion check of the scheduler and
+    of `cmt market fetch`."""
+    daily = DailyMarks(marks)
+    daily.warn_future(day)
+    return [set_id for set_id in set_ids if not daily.done(f"set:{set_id}", day)]
 
 
 @dataclass
@@ -116,6 +156,8 @@ class _CardChanges:
     warnings: list[tuple[str, dict[str, object]]]
 
 
+# Categories of a failed request that did get an answer: the request is not repeated today.
+_ANSWERED = frozenset({ErrorCategory.EMPTY_RESULT, ErrorCategory.INVALID_PAYLOAD})
 KNOWN_FLAGS = frozenset({"normal", "holo", "reverse"})
 FLAGS_OF: dict[Printing, tuple[str, ...]] = {"base": ("normal", "holo"), "foil": ("reverse",)}
 
@@ -157,18 +199,63 @@ class TcgdexMarketAdapter:
         if ctx.client is None or ctx.uow is None:
             raise TypeError("the market adapter needs the run's client and unit of work")
         self._client, self._uow = ctx.client, cast(MarketUnitOfWork, ctx.uow)
+        ctx.progress = self._result
+        with self._uow.transaction() as repos:
+            self._marks = DailyMarks(repos.unit_state.fingerprints(MARKET_SOURCE))
+        self._marks.warn_future(self._today())
         for set_id in self._set_ids:
-            language, card_ids = self._cards_of(set_id)
-            for card_id in card_ids:
-                with ctx.unit(f"card:{card_id}"):
-                    ctx.check_stop()
-                    self._card(set_id, language, card_id)
+            self._set(ctx, set_id)
+        return self._result()
+
+    def _result(self) -> RunResult:
         counts = self.counts
+        # Zero prices in a run that asked for cards is EMPTY_RESULT. What the guard skipped was
+        # seen earlier today, so a resume with nothing left to ask for is not.
+        seen = counts.priced_cards + counts.guarded_cards
+        if counts.cards + counts.skipped_cards == 0:
+            seen += counts.guarded_sets
         return RunResult(
-            items_seen=counts.priced_cards,  # zero prices in the whole run is EMPTY_RESULT
+            items_seen=seen,
             units_done=counts.cards + counts.skipped_cards,
+            units_skipped=counts.guarded_sets + counts.guarded_cards,
             counts=asdict(counts),
         )
+
+    def _today(self) -> date:
+        return self._clock().astimezone(UTC).date()
+
+    def _set(self, ctx: RunContext, set_id: str) -> None:
+        unit, day = f"set:{set_id}", self._today()
+        if self._marks.done(unit, day):
+            self.counts.guarded_sets += 1
+            return
+        listed: tuple[TcgdexLanguage, list[str]] | None = None
+        with ctx.unit(unit):
+            ctx.check_stop()
+            try:
+                listed = self._cards_of(set_id)
+            except CatalogImportError as error:
+                if error.category in _ANSWERED:  # the same answer all day
+                    self._mark(unit, day)
+                raise
+        if listed is None:
+            return
+        language, card_ids = listed
+        for card_id in card_ids:
+            if self._marks.done(f"card:{card_id}", self._today()):
+                self.counts.guarded_cards += 1
+                continue
+            with ctx.unit(f"card:{card_id}"):
+                ctx.check_stop()
+                self._card(set_id, language, card_id)
+        # Reached only when the source has answered for every card. A run that crossed midnight
+        # completes the day it started in; the new day still asks for that day's cards.
+        self._mark(unit, day)
+
+    def _mark(self, unit: str, day: date) -> None:
+        with self._uow.transaction() as repos:
+            repos.unit_state.record(MARKET_SOURCE, unit, day.isoformat(), self._clock())
+        self._marks.add(unit, day)
 
     def _get(self, path: str) -> bytes | None:
         try:
@@ -200,13 +287,37 @@ class TcgdexMarketAdapter:
         )
 
     def _card(self, set_id: str, language: TcgdexLanguage, card_id: str) -> None:
-        body = self._get(f"/{language}/cards/{id_path_segment(card_id)}")
+        unit, day = f"card:{card_id}", self._today()  # the day of the request, not the answer
+        try:
+            body = self._get(f"/{language}/cards/{id_path_segment(card_id)}")
+        except CatalogImportError as error:
+            if error.category in _ANSWERED:  # e.g. a body above the size limit
+                self._mark(unit, day)
+            raise  # else no answer came: a resume may ask again
         if body is None:
+            self._mark(unit, day)
             log.warning(
                 "market.card.not_found", extra={"source": MARKET_SOURCE, "card_id": card_id}
             )
             self.counts.skipped_cards += 1
             return
+        try:
+            self._process(set_id, body, unit, day)
+        except Exception as error:
+            # The card's own transaction has rolled back. Asking again today would get the same
+            # answer, so it is marked even if the run ends here.
+            try:
+                self._mark(unit, day)
+            except Exception as mark_error:  # accepted: this card may be asked for twice
+                log.warning(
+                    "market.guard.mark_failed",
+                    extra={"source": MARKET_SOURCE, "unit": unit, "error": str(mark_error)},
+                )
+            raise error
+        self._marks.add(unit, day)
+
+    def _process(self, set_id: str, body: bytes, unit: str, day: date) -> None:
+        """Validate one answer and store its prices and its mark, in one transaction."""
         try:
             card, prices = parse_card(body), parse_card_prices(body)
         except (InvalidPayload, EmptyResult) as error:
@@ -221,6 +332,7 @@ class TcgdexMarketAdapter:
             )
         fetched_at = self._clock()
         if not prices:
+            self._mark(unit, day)
             self.counts.cards += 1
             self.counts.unpriced_cards += 1
             return
@@ -238,6 +350,7 @@ class TcgdexMarketAdapter:
                 for printing in printings:
                     group = [price for price in prices if price.printing == printing]
                     self._apply(repos, changes, card, set_id, printing, group, fetched_at)
+                repos.unit_state.record(MARKET_SOURCE, unit, day.isoformat(), fetched_at)
         # Caught outside the transaction, so the whole card is already rolled back.
         except SeriesMismatchError as error:  # ADR-0010 §8.4
             raise CatalogImportError(

@@ -10,7 +10,18 @@ The scheduled TCGdex resync is a delta: it fetches only sets that are new or who
 3. `docker compose run --rm cmt cmt catalog import --source tcgdex` (about 12 h at 1 request/s; manual budget 50,000 requests / 14 h)
 4. `docker compose start`
 
-Check with `docker compose logs cmt`: `scheduler.ready` once the start-up checks pass, then `schedule.planned` with the next run time (04:00 UTC ± 15 min).
+Check with `docker compose logs cmt`: `scheduler.ready` once the start-up checks pass, then one `schedule.planned` per job with its next run time.
+
+## What runs, and when
+| Job | When (UTC, ± 15 min) | After a missed or interrupted run |
+|---|---|---|
+| `tcgdex` (catalog delta) | 04:00 | 1 to 16 minutes after start-up, on any day |
+| `tcgdex-market` (watchlist prices) | 13:15 | 1 to 16 minutes after start-up, **only on the same UTC day** and not after 23:30 |
+| `maintenance.backup` | 16:00 | 15 minutes after start-up, on any day ([backup runbook](backup-restore.md)) |
+
+A due time that passed while the computer slept runs on wake, under the same rules. A computer that is off from 13:15 UTC until the next day loses that day's prices: they cannot be downloaded later.
+
+Each job makes at most 4 attempts per period: the first, and resumes after 10, 30 and 90 minutes when the failure may pass (network, server errors, storage, an interrupted run). A market resume asks only for the cards that are still missing. The count survives a restart.
 
 ## Any other write
 `cmt sources enable|disable`, `cmt catalog import` and `cmt db upgrade` refuse while the service runs (exit 1, `STORAGE_ERROR`, "another CMT writer is running"):
@@ -26,7 +37,7 @@ The service never exits on a failed start-up check. It logs `scheduler.not_ready
 
 | Reason | Fix |
 |---|---|
-| `config: …` | Fix `config/sources.toml` in the image, or the file named by `CMT_SOURCES_FILE`. An enabled schedule for a source with no adapter (the market schedule, while OD-07 is open) is refused. |
+| `config: …` | Fix `config/sources.toml` in the image, or the file named by `CMT_SOURCES_FILE`. An enabled schedule for a source with no adapter is refused, and so is a market schedule that is not daily, has no watchlist or does not fit in one UTC day. |
 | `data dir: …` | The `/data` volume is missing or not writable by uid 10001. |
 | `clock not synced` | The clock is behind the last health write (after a power cut, before NTP). It waits at most 15 minutes, then logs `scheduler.clock_check_expired` and goes on. |
 | `database is not at the latest migration` | Run `cmt db upgrade` (sequence above). |
@@ -34,7 +45,28 @@ The service never exits on a failed start-up check. It logs `scheduler.not_ready
 
 `cmt healthcheck` stays healthy during this wait (it checks the data dir only); the ERROR logs are the signal.
 
-## After a crash or power cut
-A run that started and never finished is recorded `FAILED` / `INTERNAL_ERROR` with reason `interrupted` (`scheduler.run.interrupted`) and is not repeated before its next due time. Missed due times collapse into one run about a minute after start-up.
+## Manual market fetches
+`cmt market fetch --source tcgdex-market [--set <code>]` follows the same daily limit as the job: what was already fetched today (UTC) is skipped without a request, and if nothing is left it prints `"status": "skipped"` and exits 0.
 
-The daily backup is different ([ADR-0010](../adr/0010-runtime-amendments.md) sections 3 and 5): an interrupted one runs again 15 minutes after start-up, with at most 4 attempts per period, counted in `schedule_state`. A period closed by a failed integrity check or a shrunk history is not tried again before the next due time, not even after a restart. Its log events are in the [backup runbook](backup-restore.md).
+- **Not before about 12:30 UTC:** TCGdex still has the previous day's prices, and the fetch uses up the set for today. Do it only to fill yesterday instead of today.
+- **Never from another data folder** (a development checkout) on a day when the service runs: CMT cannot see it, and the source would be asked twice (OD-07).
+- `--set` covers only that set: the job still fetches the others at 13:15.
+- `--max-requests` and `--max-duration` (seconds) change the budget of one run, here and in `cmt catalog import --source tcgdex`.
+
+## Events that need attention
+| In the log | Meaning | What to do |
+|---|---|---|
+| `schedule.period_lost` | A period ended with work missing (`missing` names it). For the market, those sets have no prices that day | Read the `collector.run.failed` before it. More than 4 lost market days in 30 is a reason to revisit the hours (ADR-0010) |
+| `collector.run.failed` with `ACCESS_BLOCKED` or `RATE_LIMITED` | TCGdex refused CMT, or asked it to wait | **Do not retry by hand.** Both TCGdex sources stop: 24 hours after a refusal, or as long as it asked. Ask the Owner before doing anything else |
+| `schedule.deferred`, `collector.run.deferred` | The host is still waiting; `blocked_by` is the source that was told to | Nothing: it ends by itself at `next_allowed_at` |
+| `schedule.host_blocked`, `collector.run.host_blocked`, `system.SOURCE_DISABLED` | Two refusals. The host stays blocked | An Owner decision: find out why, then `cmt sources enable <blocked_by>` with the service stopped. If the next run is refused again, it is disabled at once |
+| `market.clock_blocked` | The clock is behind the last stored health time, so prices would get a wrong date | Fix the clock (NTP). The job looks again every 10 minutes. If it never clears, a past clock that ran ahead left a time in the future: see below |
+| `market.guard.future_mark` | Marks of fetched cards dated in the future, from a clock that ran ahead | Nothing: they are ignored. Check the clock |
+| `schedule.state_failed` | The attempt counter cannot be read or written | Check the disk, and the database with `cmt backup create` |
+
+**A health time in the future.** `cmt sources status` shows an `updated_at` later than now. With the service stopped, make a backup (`cmt backup create`), then run `cmt sources disable <id>` and `cmt sources enable <id>` for that source: both write the current time. This also clears a deferral of the host, so do it only if none is pending.
+
+## After a crash or power cut
+A run that started and never finished is recorded `FAILED` / `INTERNAL_ERROR` with reason `interrupted` (`scheduler.run.interrupted`), and is resumed after start-up as the table above says, within its 4 attempts. So is a run that a stop aborted.
+
+A period closed by a refusal, or by a failure that would repeat, is not tried again before the next due time, not even after a restart.

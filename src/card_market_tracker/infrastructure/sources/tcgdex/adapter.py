@@ -64,18 +64,23 @@ class TcgdexAdapter:
                     self.error = error
                     raise
 
+        ctx.progress = self._result
         try:
-            self.counts = importer.run(
+            importer.run(
                 self._set_id,
                 unit=unit,
                 check_stop=ctx.check_stop,
                 record_duration=False,
                 skip_unchanged=self._delta,
+                totals=self.counts,
             )
         except Exception as error:
             if self.error is None:  # e.g. the set list, outside any unit
                 self.error = error
             raise
+        return self._result()
+
+    def _result(self) -> RunResult:
         counts = self.counts
         # A quiet delta skips every set but still read them in the lists (ADR-0005).
         return RunResult(

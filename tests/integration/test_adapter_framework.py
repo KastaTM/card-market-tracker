@@ -390,12 +390,12 @@ class _BrokenStore:
         return self._inner.get(source_id)
 
     def update(
-        self, source_id: str, change: Callable[[SourceHealth], Transition]
+        self, source_id: str, change: Callable[..., Transition], siblings: tuple[str, ...] = ()
     ) -> tuple[SourceHealth, Transition]:
         self.saves += 1
         if self.saves == self._fail_on_save:
             raise OSError("disk full")
-        return self._inner.update(source_id, change)
+        return self._inner.update(source_id, change, siblings)
 
 
 def test_health_write_failure_is_logged_not_raised(
@@ -467,9 +467,7 @@ def test_category_of_maps_exceptions(error: Exception, category: ErrorCategory) 
     assert category_of(error) is category
 
 
-def test_access_blocked_twice_disables_and_stops_requests(
-    runner: Runner, store: SqlSourceHealthStore
-) -> None:
+def test_access_blocked_twice_disables_and_stops_requests(store: SqlSourceHealthStore) -> None:
     """Context §10 end to end: a 403 from the source, twice, marks it DISABLED; no more requests."""
     requests: list[httpx.Request] = []
 
@@ -480,12 +478,18 @@ def test_access_blocked_twice_disables_and_stops_requests(
 
     adapter = FakeAdapter("fw-blocked", fetch)
     outcomes = [
-        runner.run(
-            adapter, budget=BUDGET, client_factory=lambda: _client(requests, status=403)
-        ).category
-        for _ in range(3)
+        Runner(store, clock=lambda hours=hours: NOW + timedelta(hours=hours))
+        .run(adapter, budget=BUDGET, client_factory=lambda: _client(requests, status=403))
+        .category
+        for hours in (0, 23, 25, 50)
     ]
-    assert outcomes == [ErrorCategory.ACCESS_BLOCKED, ErrorCategory.ACCESS_BLOCKED, None]
+    # One refusal pauses the source for 24 h (ADR-0010 section 1); the second disables it.
+    assert outcomes == [
+        ErrorCategory.ACCESS_BLOCKED,
+        ErrorCategory.RATE_LIMITED,
+        ErrorCategory.ACCESS_BLOCKED,
+        None,
+    ]
     health = store.get("fw-blocked")
     assert (health.state, health.disabled_reason) == (HealthState.DISABLED, "ACCESS_BLOCKED")
     assert len(requests) == 2

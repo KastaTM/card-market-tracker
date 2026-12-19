@@ -23,19 +23,27 @@ from typing import Protocol
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from card_market_tracker.infrastructure.http import SourceClient
+from card_market_tracker.infrastructure.http import (
+    REFUSAL_PAUSE,
+    HostPaused,
+    SourceClient,
+)
 from card_market_tracker.infrastructure.logging import ErrorCategory, new_run_id
 from card_market_tracker.infrastructure.metrics import CATALOG, Counter, Histogram
 from card_market_tracker.infrastructure.sources.budget import BudgetedClient
 from card_market_tracker.infrastructure.sources.config import Budget
-from card_market_tracker.infrastructure.sources.health import HealthState as _State
 from card_market_tracker.infrastructure.sources.health import (
+    SOURCE_HOSTS,
+    HostHold,
     SourceHealth,
     SystemEvent,
     Transition,
+    host_hold,
     record_outcome,
     record_start,
+    siblings_of,
 )
+from card_market_tracker.infrastructure.sources.health import HealthState as _State
 from card_market_tracker.infrastructure.sources.outcomes import RunOutcome, RunStopped, StopReason
 
 log = logging.getLogger(__name__)
@@ -75,9 +83,13 @@ class HealthStore(Protocol):
     def get(self, source_id: str) -> SourceHealth: ...
 
     def update(
-        self, source_id: str, change: Callable[[SourceHealth], Transition]
+        self,
+        source_id: str,
+        change: Callable[..., Transition],
+        siblings: tuple[str, ...] = (),
     ) -> tuple[SourceHealth, Transition]:
-        """Read, apply `change` and write in one transaction; returns (before, transition)."""
+        """Read, apply `change(health, *siblings)` and write the source's health in one
+        transaction; returns (before, transition)."""
         ...
 
 
@@ -116,6 +128,9 @@ class RunContext:
         self.unit_failures: list[tuple[str, ErrorCategory]] = []
         self.units_done = 0
         self._budget, self._started = budget, monotonic()
+        # What the adapter has committed so far: the run log and the report read it when an
+        # exception ends the run (ADR-0010 section 8.3).
+        self.progress: Callable[[], RunResult] | None = None
 
     def check_stop(self) -> None:
         """Adapters call this between units: shutdown, then the time budget (ADR-0005)."""
@@ -192,10 +207,6 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _deferred(health: SourceHealth, now: datetime) -> bool:
-    return health.next_allowed_at is not None and now < health.next_allowed_at
-
-
 def log_system_events(
     events: tuple[SystemEvent, ...],
     health: SourceHealth,
@@ -263,11 +274,14 @@ class Runner:
         uow: object | None = None,
         stop_event: threading.Event | None = None,
         run_id: str | None = None,
+        on_started: Callable[[], None] | None = None,
     ) -> RunReport:
         """Run `adapter` once. With `client_factory`, its client is wrapped in a
         `BudgetedClient` with `budget`, which is then required. `uow` is the adapter's unit
         of work for writes (ADR-0005); its transactions take the in-process write lock.
-        `run_id` lets the scheduler name a run before it starts (ADR-0006 overlap log)."""
+        `run_id` lets the scheduler name a run before it starts (ADR-0006 overlap log), and
+        `on_started` lets it count the attempt once the gate has passed and before any
+        request (ADR-0010 section 4); if that fails, the run fails."""
         if client_factory is not None and budget is None:
             raise ValueError("a run that makes requests needs a budget (ADR-0005)")
         source, run_id = adapter.source_id, run_id or new_run_id()
@@ -275,15 +289,19 @@ class Runner:
         base = {"run_id": run_id, "source": source}
         # 1. Gate and 2. start, atomically: a DISABLED source makes no request, builds no
         # client and writes nothing; otherwise `last_started_at` is written in one transaction.
+        # A block or a deferral of any source on the host holds this one too (ADR-0010 §1).
         now = self._clock()
+        hold: HostHold | None = None
 
-        def start(health: SourceHealth) -> Transition:
-            if health.state is _State.DISABLED or _deferred(health, now):
+        def start(health: SourceHealth, *siblings: SourceHealth) -> Transition:
+            nonlocal hold
+            hold = host_hold((health, *siblings), now)
+            if health.state is _State.DISABLED or hold is not None:
                 return Transition(health)
             return Transition(record_start(health, now))
 
         try:
-            before, _ = self._store.update(source, start)
+            before, _ = self._store.update(source, start, siblings_of(source))
         except Exception as error:
             start_category = ErrorCategory.STORAGE_ERROR  # ADR-0005 step 2: the run does not start
             _counter("collector_failures_total").inc(source=source, error_category=start_category)
@@ -295,18 +313,8 @@ class Runner:
         if before.state is _State.DISABLED:
             log.info("collector.run.skipped", extra={**base, "reason": "DISABLED"})
             return RunReport(source, run_id, RunOutcome.SKIPPED_DISABLED, None, RunResult(), 0.0)
-        if _deferred(before, now):  # a gate like DISABLED: no request, health unchanged
-            log.warning(
-                "collector.run.deferred",
-                extra={
-                    **base,
-                    "error_category": ErrorCategory.RATE_LIMITED,
-                    "next_allowed_at": str(before.next_allowed_at),
-                },
-            )
-            return RunReport(
-                source, run_id, RunOutcome.FAILED, ErrorCategory.RATE_LIMITED, RunResult(), 0.0
-            )
+        if hold is not None:  # a gate like DISABLED: no request, health unchanged
+            return self._held(source, run_id, hold)
         _counter("collector_runs_total").inc(source=source)
         log.info("collector.run.started", extra=base)
         started = self._monotonic()
@@ -323,12 +331,34 @@ class Runner:
             random=self._random,
             budget=budget,
         )
-        result, failure = self._call(adapter, ctx, client_factory, budget)
+        result, failure = self._call(adapter, ctx, client_factory, budget, on_started)
         outcome, category = self._classify(ctx, stop_event, result, failure)
         duration = self._monotonic() - started
         deferred = ctx.client.deferred_until if ctx.client is not None else None
-        self._record(source, run_id, outcome, category, result, duration, deferred)
+        paused = ctx.client.host_pause if ctx.client is not None else None
+        if paused is not None and outcome is not RunOutcome.ABORTED_SHUTDOWN:
+            # Also when the adapter swallowed or wrapped it.
+            outcome, category = RunOutcome.FAILED, paused.category
+        self._record(source, run_id, outcome, category, result, duration, deferred, paused)
         return RunReport(source, run_id, outcome, category, result, duration)
+
+    @staticmethod
+    def _held(source: str, run_id: str, hold: HostHold) -> RunReport:
+        """The report of a run that the gate refused: nothing was written or counted."""
+        blocked = hold.until is None
+        category = ErrorCategory.ACCESS_BLOCKED if blocked else ErrorCategory.RATE_LIMITED
+        extra: dict[str, object] = {
+            "run_id": run_id,
+            "source": source,
+            "error_category": category,
+            "host": SOURCE_HOSTS.get(source),
+            "blocked_by": hold.blocked_by,
+        }
+        if hold.until is not None:
+            extra["next_allowed_at"] = str(hold.until)
+        event = "collector.run.host_blocked" if blocked else "collector.run.deferred"
+        log.warning(event, extra=extra)
+        return RunReport(source, run_id, RunOutcome.FAILED, category, RunResult(), 0.0)
 
     def _call(
         self,
@@ -336,8 +366,11 @@ class Runner:
         ctx: RunContext,
         client_factory: Callable[[], SourceClient] | None,
         budget: Budget | None,
+        on_started: Callable[[], None] | None,
     ) -> tuple[RunResult, BaseException | None]:
         try:
+            if on_started is not None:
+                on_started()
             if client_factory is None or budget is None:
                 return adapter.run(ctx), None
             with client_factory() as client:
@@ -352,7 +385,9 @@ class Runner:
                 return adapter.run(ctx), None
         except Exception as error:  # isolation: nothing escapes the runner
             # Keep the unit counts: units committed before the failure stay committed.
-            partial = RunResult(units_done=ctx.units_done, units_failed=len(ctx.unit_failures))
+            partial = RunResult() if ctx.progress is None else ctx.progress()
+            partial.units_done = max(partial.units_done, ctx.units_done)
+            partial.units_failed = len(ctx.unit_failures)
             return partial, error
 
     @staticmethod
@@ -388,24 +423,31 @@ class Runner:
         result: RunResult,
         duration: float,
         deferred_until: datetime | None = None,
+        paused: HostPaused | None = None,
     ) -> None:
         """5. Record health and metrics. Never raises (ADR-0005)."""
         _histogram("adapter_duration_seconds").observe(duration, source=source)
-        if outcome is RunOutcome.FAILED and category is not None:
+        if outcome is RunOutcome.FAILED and category is not None and paused is None:
             _counter("collector_failures_total").inc(source=source, error_category=category)
         now = self._clock()
         try:
             # Read and write in one transaction: a `sources disable` during the run survives.
-            def change(health: SourceHealth) -> Transition:
-                transition = record_outcome(health, outcome, category, now)
-                if outcome is not RunOutcome.SKIPPED_DISABLED and deferred_until is not None:
-                    # A too-long `Retry-After` defers the source across restarts, even if the
-                    # adapter swallowed the RATE_LIMITED error and the run succeeded.
-                    deferred = replace(transition.health, next_allowed_at=deferred_until)
-                    return Transition(deferred, transition.events)
-                return transition
+            def change(health: SourceHealth, *siblings: SourceHealth) -> Transition:
+                if paused is not None:
+                    # The refusal was another source's: only the end of the run is written.
+                    return record_outcome(health, RunOutcome.ABORTED_SHUTDOWN, None, now)
+                transition = record_outcome(health, outcome, category, now, siblings)
+                # A too-long `Retry-After` or a refusal defers the source across restarts, even
+                # if the adapter swallowed the error and the run succeeded.
+                until = deferred_until
+                if category is ErrorCategory.ACCESS_BLOCKED:
+                    until = now + REFUSAL_PAUSE
+                if until is None:
+                    return transition
+                deferred = replace(transition.health, next_allowed_at=until)
+                return Transition(deferred, transition.events)
 
-            _, transition = self._store.update(source, change)
+            _, transition = self._store.update(source, change, siblings_of(source))
         except Exception as error:
             log.error(
                 "collector.health.write_failed",
@@ -418,7 +460,7 @@ class Runner:
             )
         else:
             log_system_events(transition.events, transition.health, run_id, category)
-        fields = {
+        fields: dict[str, object] = {
             "run_id": run_id,
             "source": source,
             "outcome": outcome.value,
@@ -436,4 +478,6 @@ class Runner:
         elif outcome is RunOutcome.ABORTED_SHUTDOWN:
             log.warning("collector.run.aborted", extra=fields)
         else:
+            if paused is not None:
+                fields |= {"host": paused.host, "blocked_by": paused.blocked_by}
             log.error("collector.run.failed", extra={**fields, "error_category": category})

@@ -22,7 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -72,6 +72,16 @@ class RequestInterrupted(Exception):
     """A wait inside the client ended because the bound stop event was set."""
 
 
+class HostPaused(Exception):
+    """Another run was refused or deferred by this host (ADR-0010 section 1): no request."""
+
+    category = ErrorCategory.RATE_LIMITED
+
+    def __init__(self, host: str, blocked_by: str, until: datetime) -> None:
+        super().__init__(f"{host} is paused until {until.isoformat()}, set by {blocked_by}")
+        self.host, self.blocked_by, self.until = host, blocked_by, until
+
+
 class RequestBudgetSpent(Exception):
     """`request_cap` hops were sent: no further hop, redirects included."""
 
@@ -95,15 +105,41 @@ def parse_retry_after(value: str | None, now: datetime) -> float | None:
     return max(0.0, (when - now).total_seconds())
 
 
-class HostLimiter:
-    """Minimum interval between requests per host, shared by every client of that host.
+REFUSAL_PAUSE = timedelta(hours=24)  # after one 401 or 403 (ADR-0010 section 1)
 
-    Thread-safe: a caller reserves its slot under the lock and waits outside it.
+
+@dataclass(frozen=True)
+class _Pause:
+    until: datetime
+    source: str
+    owner: object  # the client that set it: its own run is already ending
+
+
+class HostLimiter:
+    """Minimum interval between requests per host, shared by every client of that host, and
+    the host's pause: a refusal or a long `Retry-After` seen by one run stops the others.
+
+    Thread-safe: a caller reserves its slot under the lock and waits outside it. The pause
+    only stops runs in flight; whether a run starts is read from `source_health`.
     """
 
     def __init__(self) -> None:
         self._next: dict[str, float] = {}
+        self._paused: dict[str, _Pause] = {}
         self._lock = threading.Lock()
+
+    def pause(self, host: str, until: datetime, source: str, owner: object) -> None:
+        """A later release time wins; an earlier one never shortens the pause."""
+        with self._lock:
+            current = self._paused.get(host)
+            if current is None or until > current.until:
+                self._paused[host] = _Pause(until, source, owner)
+
+    def check_pause(self, host: str, now: datetime, owner: object) -> None:
+        with self._lock:
+            pause = self._paused.get(host)
+        if pause is not None and pause.owner is not owner and now < pause.until:
+            raise HostPaused(host, pause.source, pause.until)
 
     def reserve(self, host: str, interval: float, now: float) -> float:
         """Seconds to wait before this request may go out."""
@@ -164,6 +200,14 @@ class SourceClient:
             transport=transport,
         )
 
+    @property
+    def host(self) -> str:
+        return self._http.base_url.host
+
+    def pause_host(self, until: datetime) -> None:
+        """Stop every other run on this host before its next request."""
+        self._limiter.pause(self.host, until, self._policy.source, self)
+
     def close(self) -> None:
         self._http.close()
 
@@ -195,6 +239,8 @@ class SourceClient:
                 raise RequestBudgetSpent(f"request budget of {self.request_cap} spent")
             self._check_public(url)
             self._wait_turn()
+            # After the wait, so a refusal that arrived meanwhile also stops this request.
+            self._limiter.check_pause(self.host, self._wall_clock(), self)
             self._check_deadline(deadline, url)
             self.requests_sent += 1
             # Each hop's per-operation timeout never runs past the total deadline.
@@ -223,7 +269,7 @@ class SourceClient:
         raise SourceRequestError(ErrorCategory.SOURCE_UNAVAILABLE, f"too many redirects: {url}")
 
     def _wait_turn(self) -> None:
-        host = self._http.base_url.host
+        host = self.host
         wait = self._limiter.reserve(host, self._policy.min_interval_seconds, self._clock())
         if wait > 0:
             if self._stop is None:
