@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from card_market_tracker.infrastructure.logging import ErrorCategory
@@ -68,14 +68,21 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-@contextmanager
-def writer_lock(data_dir: Path) -> Iterator[None]:
+def writer_lock(data_dir: Path) -> AbstractContextManager[None]:
     """Hold the cross-process writer lock, or raise `StorageLockError` at once."""
-    with open(data_dir / WRITER_LOCK_FILE, "a+b") as handle:
+    return file_lock(
+        data_dir / WRITER_LOCK_FILE, "another CMT writer is running; stop the service first"
+    )
+
+
+@contextmanager
+def file_lock(path: Path, held: str) -> Iterator[None]:
+    """Hold an exclusive OS lock on `path`, or raise `StorageLockError(held)` at once."""
+    with open(path, "a+b") as handle:
         handle.seek(0)
         fd = handle.fileno()
         if not _try_lock(fd):
-            raise StorageLockError("another CMT writer is running; stop the service first")
+            raise StorageLockError(held)
         try:
             yield
         finally:

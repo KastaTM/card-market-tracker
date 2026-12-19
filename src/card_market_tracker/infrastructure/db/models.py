@@ -295,6 +295,24 @@ class SourceUnitStateRow(Base):
     completed_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
+class ScheduleStateRow(Base):
+    """Attempts of a scheduled job in its current period (ADR-0010 section 4).
+
+    `job_id` is a source ID or `maintenance.<job>`. The attempt limit is not in the CHECK,
+    so changing it needs no rebuild."""
+
+    __tablename__ = "schedule_state"
+    __table_args__ = (
+        CheckConstraint("typeof(attempts) = 'integer' AND attempts >= 0", name="attempts"),
+    )
+
+    job_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    period_due_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    attempts: Mapped[int] = mapped_column(Integer)
+    last_attempt_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
 class PriceTypeRow(Base):
     __tablename__ = "price_type"
 
