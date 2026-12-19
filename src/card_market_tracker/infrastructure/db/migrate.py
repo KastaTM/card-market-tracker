@@ -60,7 +60,7 @@ def read_revision(path: Path) -> str | None:
     """Revision of the database at `path`, opened read-only: never changes the file."""
     if not path.exists():
         return None
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn = sqlite3.connect(read_only_uri(path), uri=True)
     try:
         exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alembic_version'"
@@ -79,17 +79,27 @@ def downgrade(engine: Engine, revision: str) -> None:
     command.downgrade(_config(engine), revision)
 
 
-def _damaged(error: Exception) -> bool:
-    """SQLite says the file itself is bad ("malformed", "not a database"), not the access to it."""
+def is_damage(error: Exception) -> bool:
+    """The file itself is bad ("malformed", "not a database"), not the access to it."""
+    if isinstance(error, BackupError):
+        return error.reason is BackupReason.INTEGRITY_CHECK
     return isinstance(error, sqlite3.DatabaseError) and not isinstance(
         error, sqlite3.OperationalError
     )
 
 
+def read_only_uri(path: Path) -> str:
+    """SQLite takes a Windows share (`//nas/x`) only with an empty authority: `file:////nas/x`."""
+    uri = path.resolve().as_uri()
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return uri + "?mode=ro"
+
+
 def open_copy(path: Path) -> sqlite3.Connection:
     """A finished copy, read-only. `immutable`: a WAL-mode copy is read without creating
     `-wal` or `-shm` files beside it, so it also works on a read-only folder."""
-    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    return sqlite3.connect(read_only_uri(path) + "&immutable=1", uri=True)
 
 
 def _integrity(path: Path) -> str:
@@ -97,7 +107,7 @@ def _integrity(path: Path) -> str:
         try:
             row = conn.execute("PRAGMA integrity_check").fetchone()
         except sqlite3.DatabaseError as exc:
-            if not _damaged(exc):
+            if not is_damage(exc):
                 raise
             return str(exc)
     return str(row[0]) if row else "no result"
@@ -130,7 +140,7 @@ def backup_database(
         backups_dir.mkdir(parents=True, exist_ok=True)
         if target.exists():
             raise BackupError(f"{target.name} already exists")
-        src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
+        src = sqlite3.connect(read_only_uri(source), uri=True)
         try:
             dst = sqlite3.connect(partial)
             try:
@@ -144,7 +154,7 @@ def backup_database(
             check(partial)
         partial.replace(target)
     except (OSError, sqlite3.Error) as exc:
-        reason = BackupReason.INTEGRITY_CHECK if _damaged(exc) else BackupReason.IO
+        reason = BackupReason.INTEGRITY_CHECK if is_damage(exc) else BackupReason.IO
         raise BackupError(f"{type(exc).__name__}: {exc}", reason) from exc
     finally:
         with contextlib.suppress(OSError):  # an orphan is removed by the next daily backup

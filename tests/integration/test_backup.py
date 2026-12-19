@@ -278,6 +278,44 @@ def test_an_unreadable_previous_backup_falls_back_to_an_older_one(
     assert len(events(caplog, "backup.previous_unreadable")) == 2
 
 
+def test_a_damaged_copy_never_replaces_the_good_one_of_its_day(data: Path) -> None:
+    good, damaged = make(data).path, make(data, NOW + timedelta(hours=6)).path
+    content = bytearray(damaged.read_bytes())
+    content[4096:] = b"\xff" * (len(content) - 4096)  # the header still says SQLite
+    damaged.write_bytes(content)
+    for day in range(1, 4):
+        assert make(data, NOW + DAY * day).removed == []
+    assert good.exists()
+    assert damaged.name + ".damaged" in files(data)  # set aside, not deleted
+
+
+def test_a_copy_that_is_only_busy_is_not_set_aside(
+    data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, busy, real = make(data).path, make(data, NOW + DAY).path, migrate.open_copy
+
+    def open_copy(path: Path) -> sqlite3.Connection:
+        if path == busy:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(path)
+
+    monkeypatch.setattr(migrate, "open_copy", open_copy)
+    make(data, NOW + DAY * 2)
+    assert first.exists() and busy.exists()
+
+
+def test_a_windows_share_is_a_valid_backup_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Share:
+        def resolve(self) -> Share:
+            return self
+
+        def as_uri(self) -> str:
+            return "file://nas/backups/a%23b.sqlite3"
+
+    assert migrate.read_only_uri(Share()) == "file:////nas/backups/a%23b.sqlite3?mode=ro"  # type: ignore[arg-type]
+    assert migrate.read_only_uri(Path.cwd() / "x").startswith("file:///")
+
+
 def test_nothing_is_rotated_when_no_previous_backup_can_be_read(data: Path) -> None:
     folder = data / "backups"
     for age in range(1, 30):

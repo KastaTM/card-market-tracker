@@ -50,6 +50,7 @@ class World:
         self.now = now
         self.backups = [] if last is None else [last]
         self.starts: list[datetime] = []
+        self.not_started: list[datetime] = []
         self.store = SqlScheduleStateStore(engine)
         self.result: Callable[[], bool | None] = lambda: None  # None: the backup succeeds
         self.on_wait: Callable[[], None] = lambda: None
@@ -64,6 +65,15 @@ class World:
 
     def completed_since(self, moment: datetime, now: datetime) -> bool:
         return any(moment <= stamp <= now for stamp in self.backups)
+
+    def job(self) -> MaintenanceJob:
+        return MaintenanceJob(
+            JOB,
+            DAILY,
+            self.attempt,
+            self.completed_since,
+            lambda _error: self.not_started.append(self.now),
+        )
 
     def serve(self, until: datetime, jobs: tuple[Job, ...] = (), workers: int = 2) -> Scheduler:
         """One life of the process, from `self.now` to `until`."""
@@ -88,7 +98,7 @@ class World:
             clock=lambda: self.now,
             wait=wait,
             random=random.Random(self.seed),
-            maintenance=[MaintenanceJob(JOB, DAILY, self.attempt, self.completed_since)],
+            maintenance=[self.job()],
             schedule_state=self.store,
         )
         scheduler.run()
@@ -306,9 +316,8 @@ def test_a_crashing_job_closes_its_period(engine: Engine, caplog: pytest.LogCapt
 
 
 def test_an_attempt_that_cannot_be_counted_does_not_run(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Storage trouble must not stop the loop, nor run attempts past the limit unseen."""
     world = World(engine, DUE + HOUR, last=DUE - DAY)
     real, calls = world.store.start_attempt, [0]
 
@@ -322,7 +331,23 @@ def test_an_attempt_that_cannot_be_counted_does_not_run(
     world.serve(DUE + 12 * HOUR)
     (made,) = world.starts
     assert made >= DUE + HOUR + 25 * MINUTE
+    assert len(world.not_started) == 1
+
+
+def test_a_broken_schedule_state_table_is_reported_and_bounded(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Neither readable nor writable: the loop goes on, every try is reported as a failed
+    backup, and the limit of 4 still holds."""
+    world = World(engine, DUE - HOUR, last=DUE - DAY)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE schedule_state")
+    world.serve(DUE + 12 * HOUR)
+    assert world.starts == [] and len(world.not_started) == 4
     assert events(caplog, "schedule.state_failed")
+    assert len(events(caplog, "schedule.period_lost")) == 1
+    world.serve(DUE + DAY + 12 * HOUR)
+    assert len(world.not_started) > 4  # and the next day it tries again
 
 
 def test_a_queued_attempt_is_not_counted_when_the_service_stops(engine: Engine) -> None:
@@ -348,7 +373,7 @@ def test_a_queued_attempt_is_not_counted_when_the_service_stops(engine: Engine) 
         stop_event=stop,
         clock=lambda: world.now,
         wait=wait,
-        maintenance=[MaintenanceJob(JOB, DAILY, world.attempt, world.completed_since)],
+        maintenance=[world.job()],
         schedule_state=world.store,
     )
     scheduler.run()
@@ -356,11 +381,14 @@ def test_a_queued_attempt_is_not_counted_when_the_service_stops(engine: Engine) 
     assert world.starts == [] and world.store.get(JOB) is None
 
 
+@pytest.mark.parametrize("failed", [False, True], ids=["succeeded", "resume-pending"])
 def test_a_clock_corrected_backwards_replans_the_backup(
-    engine: Engine, caplog: pytest.LogCaptureFixture
+    engine: Engine, caplog: pytest.LogCaptureFixture, failed: bool
 ) -> None:
-    """A backup stamped by a clock that ran a month ahead counts for nothing afterwards."""
+    """A backup stamped by a clock that ran a month ahead counts for nothing afterwards, and a
+    resume planned on that clock does not wait a month."""
     world = World(engine, DUE + 30 * DAY + HOUR, last=DUE - DAY)
+    world.result = lambda: True if failed and len(world.starts) == 1 else None
 
     corrected: list[datetime] = []
 

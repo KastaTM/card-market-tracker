@@ -92,12 +92,14 @@ class MaintenanceJob:
     """A scheduled job that is not a source (ADR-0010 section 5): no health, no requests.
 
     `run(run_id, now)` returns True when it failed in a way worth another attempt.
-    `completed_since(moment, now)` is the job's own proof that the work was done."""
+    `completed_since(moment, now)` is the job's own proof that the work was done.
+    `not_started(error)` reports an attempt that could not be counted, so it did not run."""
 
     job_id: str
     schedule: Schedule
     run: Callable[[str, datetime], bool]
     completed_since: Callable[[datetime, datetime], bool]
+    not_started: Callable[[Exception], None]
 
     @property
     def jitter(self) -> timedelta:
@@ -172,6 +174,8 @@ class Scheduler:
             raise ValueError("maintenance jobs need a schedule_state store")
         self._state = schedule_state
         self._resumes: dict[str, datetime] = {}  # planned by a worker, read by the loop
+        # (period, attempts) seen by this process: the limit also holds if nothing can be stored.
+        self._attempts: dict[str, tuple[datetime, int]] = {}
         self._health, self._stop, self._clock = health, stop_event, clock
         self._wait = wait or stop_event.wait
         self._random = random or random_module.Random()
@@ -239,7 +243,9 @@ class Scheduler:
             with self._lock:
                 resumes, self._resumes = self._resumes, {}
             for job_id, resume_at in resumes.items():
-                self._plan_maintenance(job_id, resume_at)
+                # Never later than the longest spacing: the clock may have been corrected since.
+                latest = now + RESUME_AFTER[-1] + RESUME_SPREAD
+                self._plan_maintenance(job_id, min(resume_at, latest))
             for source, planned in sorted(self._plans.items()):
                 if planned > now:
                     continue
@@ -270,6 +276,8 @@ class Scheduler:
                 running = source in self._running
             if not running:
                 self._plans[source] = self._next_plan(job, now)
+        with self._lock:
+            self._resumes.clear()  # planned on the wrong clock
         for job_id, maintenance in self._maintenance.items():
             self._plan_maintenance(job_id, self._first_maintenance_plan(maintenance, now))
         return now + METRICS_EVERY
@@ -347,10 +355,19 @@ class Scheduler:
         offset = self._offset(-job.jitter, job.jitter)
         return max(due_after(job.schedule, due) + offset, now)
 
+    def _stored(self, job: MaintenanceJob) -> ScheduleState | None:
+        """The stored state; None if it cannot be read: the attempt then reports the failure,
+        and the loop, which also runs the sources, goes on."""
+        assert self._state is not None
+        try:
+            return self._state.get(job.job_id)
+        except (sqlite3.Error, SQLAlchemyError) as error:
+            self._log_state_failed(job, error)
+            return None
+
     def _period_done(self, job: MaintenanceJob, due: datetime, now: datetime) -> bool:
         """The work is there, or the period is closed: a restart does not open it again."""
-        assert self._state is not None
-        state = self._state.get(job.job_id)
+        state = self._stored(job)
         closed = (
             state is not None
             and state.period_due_at == due
@@ -361,9 +378,8 @@ class Scheduler:
     def _first_maintenance_plan(self, job: MaintenanceJob, now: datetime) -> datetime:
         """15 minutes after start-up if the latest due time is not done, whatever the day, or
         if an attempt of the period in progress was cut short; else the planned time."""
-        assert self._state is not None
         latest, current = due_at_or_before(job.schedule, now), job.period(now)
-        state = self._state.get(job.job_id)
+        state = self._stored(job)
         started = state is not None and state.period_due_at == current
         current_done = self._period_done(job, current, now)
         if not self._period_done(job, latest, now) or (started and not current_done):
@@ -396,42 +412,53 @@ class Scheduler:
                 return
             now = self._clock()
             due = job.period(now)
-            before = self._state.get(job.job_id)
-            state = self._state.start_attempt(job.job_id, due, now)
-            if before is not None and before.period_due_at < due and before.closed_at is None:
-                self._log_if_lost(job, before.period_due_at, now)
+            before = self._stored(job)
+            known_due, known = self._attempts.get(job.job_id, (due, 0))
+            attempts = known + 1 if known_due == due else 1
             try:
-                resumable = job.run(run_id, now)
-            except Exception as error:  # the job reports its own failures; this guards the wiring
-                resumable = False
-                self._log_crash(job.job_id, run_id, error)
+                attempts = self._state.start_attempt(job.job_id, due, now).attempts
+            except (StorageLockError, sqlite3.Error, SQLAlchemyError) as error:
+                # Not counted, so not run: a crash loop could repeat it without limit.
+                job.not_started(error)
+                resumable = True
+            else:
+                if before is not None and before.period_due_at < due and before.closed_at is None:
+                    self._log_if_lost(job, before.period_due_at, now)
+                resumable = self._run_maintenance(job, run_id, now)
+            self._attempts[job.job_id] = (due, attempts)
             end = self._clock()
-            if resumable and state.attempts < MAX_ATTEMPTS:
+            if resumable and attempts < MAX_ATTEMPTS:
                 spread = self._offset(timedelta(0), RESUME_SPREAD)
-                resume_at = end + RESUME_AFTER[state.attempts - 1] + spread
+                resume_at = end + RESUME_AFTER[attempts - 1] + spread
                 if job.period(resume_at) == due:
-                    self._resume(job, resume_at)
+                    with self._lock:
+                        self._resumes[job.job_id] = resume_at
                     return
             self._log_if_lost(job, due, end)
-            self._state.close(job.job_id, due, end)
-        except (StorageLockError, sqlite3.Error, SQLAlchemyError) as error:
-            # An attempt that cannot be counted does not run: it could repeat for ever.
-            log.error(
-                "schedule.state_failed",
-                extra={
-                    "job": job.job_id,
-                    "error_category": ErrorCategory.STORAGE_ERROR,
-                    "error": str(error),
-                },
-            )
-            self._resume(job, self._clock() + RESUME_AFTER[0])
+            try:
+                self._state.close(job.job_id, due, end)
+            except (StorageLockError, sqlite3.Error, SQLAlchemyError) as error:
+                self._log_state_failed(job, error)  # at worst, a restart tries again
         finally:
             with self._lock:
                 self._running.pop(job.job_id, None)
 
-    def _resume(self, job: MaintenanceJob, resume_at: datetime) -> None:
-        with self._lock:
-            self._resumes[job.job_id] = resume_at
+    def _run_maintenance(self, job: MaintenanceJob, run_id: str, now: datetime) -> bool:
+        try:
+            return job.run(run_id, now)
+        except Exception as error:  # the job reports its own failures; this guards the wiring
+            self._log_crash(job.job_id, run_id, error)
+            return False
+
+    def _log_state_failed(self, job: MaintenanceJob, error: Exception) -> None:
+        log.error(
+            "schedule.state_failed",
+            extra={
+                "job": job.job_id,
+                "error_category": ErrorCategory.STORAGE_ERROR,
+                "error": str(error),
+            },
+        )
 
     def _log_if_lost(self, job: MaintenanceJob, due: datetime, now: datetime) -> None:
         if not job.completed_since(due - job.jitter, now):

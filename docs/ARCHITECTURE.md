@@ -87,9 +87,9 @@ Per [ADR-0006](adr/0006-scheduling.md); `cmt run` is the container `CMD` (`cli/r
 
 ## Backups (P03)
 
-`infrastructure/db/backup.py`, per [ADR-0010](adr/0010-runtime-amendments.md) section 5; used by the daily job and by `cmt backup`. Folder: `CMT_BACKUP_DIR`, by default `<data dir>/backups`.
+`infrastructure/db/backup.py`, per [ADR-0010](adr/0010-runtime-amendments.md) section 5; used by the daily job and by `cmt backup`. Folder: `CMT_BACKUP_DIR`, by default `<data dir>/backups`; one folder per database.
 
-- **Create:** online backup API to a `.tmp` file, `integrity_check`, row counts of `market_series` and `market_snapshot` not below those of the newest readable backup, atomic rename, then rotation. Any failure deletes only its own `.tmp` file and logs `backup.failed` with a `reason` (`io`, `integrity_check`, `history_shrank`, `internal`).
+- **Create:** online backup API to a `.tmp` file, `integrity_check`, row counts of `market_series` and `market_snapshot` not below those of the newest backup that still passes its own `integrity_check` (a damaged one is renamed to `*.damaged`), atomic rename, then rotation. Any failure deletes only its own `.tmp` file and logs `backup.failed` with a `reason` (`io`, `integrity_check`, `history_shrank`, `internal`).
 - **Rotation** (`copies_to_delete`, a pure function of the file names): 7 daily, 4 weekly, 6 monthly and 3 pre-migration copies, counted by UTC day and never by age; today's copies all stay until the day is over. Unknown file names are never touched.
 - **After a restore** the Owner creates the marker file `history-reset`: the next backup accepts fewer rows, logs `backup.history_reset`, removes the marker and rotates nothing.
 - **Lock:** `cmt.backup.lock` in the backup folder, taken by every command and job that adds or deletes copies, `cmt db upgrade` included. The writer lock is not needed, because nothing here writes the database.

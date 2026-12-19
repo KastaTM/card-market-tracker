@@ -120,9 +120,10 @@ def _files(folder: Path) -> list[str]:
     return [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
 
 
-def _rotate(folder: Path, created: Path, now: datetime) -> list[str]:
-    """Delete rotated copies and orphan temporary files, under the backup lock."""
-    names = _files(folder)
+def _rotate(folder: Path, created: Path, now: datetime, unreadable: set[str]) -> list[str]:
+    """Delete rotated copies and orphan temporary files, under the backup lock. Copies that
+    could not be read are neither counted nor deleted."""
+    names = [name for name in _files(folder) if name not in unreadable]
     orphans = [name for name in names if _TEMPORARY.fullmatch(name)]
     removed = []
     for name in sorted({*copies_to_delete(names, now), *orphans} - {created.name}):
@@ -197,14 +198,28 @@ def completed_since(folder: Path, moment: datetime, now: datetime) -> bool:
         return False
 
 
-def _previous(copies: list[tuple[datetime, Path]], now: datetime) -> CopyInfo | None:
-    """The newest copy that can be read; copies stamped after `now` come last."""
+def _previous(
+    copies: list[tuple[datetime, Path]], now: datetime
+) -> tuple[CopyInfo | None, dict[Path, bool]]:
+    """The newest copy that is still good, and the newer ones that are not (True: damaged,
+    False: not readable now). Copies stamped after `now` come last."""
+    bad: dict[Path, bool] = {}
     for _, path in sorted(copies, key=lambda copy: (copy[0] <= now, copy[0]), reverse=True):
         try:
-            return _inspect(path)
+            migrate.check_integrity(path)
+            return _inspect(path), bad
         except (BackupError, sqlite3.Error, OSError) as exc:
             log.warning("backup.previous_unreadable", extra={"file": path.name, "error": str(exc)})
-    return None
+            bad[path] = migrate.is_damage(exc)
+    return None, bad
+
+
+def _set_aside(path: Path) -> None:
+    """Rename a damaged copy, so that it never again counts as that day's good one."""
+    try:
+        path.rename(path.with_name(path.name + ".damaged"))
+    except OSError as exc:
+        log.warning("backup.rotation_failed", extra={"file": path.name, "error": str(exc)})
 
 
 # Create ----------------------------------------------------------------------------------
@@ -219,7 +234,7 @@ def create_backup(database: Path, folder: Path, now: datetime) -> BackupResult:
         marker = folder / RESET_MARKER
         reset = marker.is_file()
         copies = _daily_copies(folder)
-        previous = _previous(copies, now)
+        previous, bad = _previous(copies, now)
         checked: list[CopyInfo] = []
 
         def check(copy: Path) -> None:
@@ -248,11 +263,14 @@ def create_backup(database: Path, folder: Path, now: datetime) -> BackupResult:
         )
         if reset:
             _finish_reset(marker, previous, info)
+        for copy, damaged in bad.items():
+            if damaged:
+                _set_aside(copy)
         # Delete nothing when older copies may hold rows that this one does not: right after
         # a restore, or when none of them could be compared.
         removed: list[str] = []
         if not reset and (previous is not None or not copies):
-            removed = _rotate(folder, path, now)
+            removed = _rotate(folder, path, now, {copy.name for copy in bad})
     return BackupResult(path, info.size_bytes, info.row_counts, duration, removed)
 
 
@@ -289,5 +307,13 @@ def run_backup(database: Path, folder: Path, now: datetime) -> BackupAttempt:
     except Exception as exc:
         category, reason = ErrorCategory.INTERNAL_ERROR, "internal"
         error = f"{type(exc).__name__}: {exc}"
-    log.error("backup.failed", extra={"error_category": category, "reason": reason, "error": error})
+    log_failure(error, reason, category)
     return BackupAttempt(None, resumable=reason == BackupReason.IO)
+
+
+def log_failure(
+    error: str,
+    reason: str = BackupReason.IO.value,
+    category: ErrorCategory = ErrorCategory.STORAGE_ERROR,
+) -> None:
+    log.error("backup.failed", extra={"error_category": category, "reason": reason, "error": error})

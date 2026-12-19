@@ -105,6 +105,7 @@ def _maintenance_jobs(settings: Settings, config: SourcesConfig) -> list[Mainten
             task.schedule,
             run=lambda _run_id, now: backup.run_backup(database, folder, now).resumable,
             completed_since=lambda moment, now: backup.completed_since(folder, moment, now),
+            not_started=lambda error: backup.log_failure(f"attempt not counted: {error}"),
         )
     ]
 

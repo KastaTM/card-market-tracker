@@ -6,6 +6,8 @@ History is the main asset: a past day's prices cannot be downloaded again. Every
 
 **All copies are on one disk** (OD-16, TD-022). If that disk fails, the history is lost.
 
+**One database, one backup folder.** Never let two data folders (the instance, a development checkout, a drill) share a `CMT_BACKUP_DIR`: each would take the other's copies for its own, skip its backup, and rotate the other's away. Whenever you change `CMT_DATA_DIR`, change or clear `CMT_BACKUP_DIR` too.
+
 ## Where things are
 
 | What | PC | Docker |
@@ -21,6 +23,7 @@ In the backup folder:
 | `cmt-<UTC stamp>.sqlite3` | A verified daily backup. Only a verified copy ever gets this name |
 | `pre-migration-<UTC stamp>.sqlite3` | The copy `cmt db upgrade` makes before it migrates |
 | `*.sqlite3.tmp` (and `-journal`) | A copy in progress, or one left by a killed process. Never use it; the next backup that rotates deletes it |
+| `*.sqlite3.damaged` | A copy found damaged later. Set aside, never deleted or counted |
 | `history-reset` | The reset marker of a restore (below). Normally absent |
 | `cmt.backup.lock` | The backup lock. Leave it there |
 
@@ -46,14 +49,17 @@ Both work while the service runs: they take the backup lock, never the writer lo
 |---|---|---|
 | `backup.created` | File, size, duration and row counts | Nothing |
 | `backup.rotated` | The files it removed | Nothing |
-| `backup.failed`, `reason: io` | Disk full, folder not reachable, or another backup running | It tries again after 10, 30 and 90 minutes. Free space if it persists |
+| `backup.failed`, `reason: io` | Disk full, folder not reachable, another backup running, or the attempt could not be counted in the database | It tries again after 10, 30 and 90 minutes. Free space if it persists |
 | `backup.failed`, `reason: integrity_check` | The live database is damaged | **Act now:** it is not tried again until the next day. Restore the newest good copy |
 | `backup.failed`, `reason: history_shrank` | The database has fewer prices than the previous backup | **Act now:** nothing may delete prices. Find out why; after a restore, see step 6 |
 | `backup.history_reset` | A restore's marker was used | Expected once after a restore, never otherwise |
-| `backup.previous_unreadable` | An old copy is damaged | Check the disk. The check used an older copy |
+| `backup.previous_unreadable` | An old copy is damaged, or cannot be opened now | Check the disk. The comparison used an older copy, and the damaged one is renamed to `*.damaged` |
+| `schedule.state_failed` | The attempt counter (`schedule_state`) cannot be read or written | Check the disk, and the database with `cmt backup create` |
 | `backup.rotation_failed`, `backup.reset_marker_not_removed` | A file could not be deleted | Close the program that has it open. Delete a `history-reset` that stays there by hand |
 | `schedule.period_lost` | That day has no backup | Read the `backup.failed` before it |
 | `schedule.disabled`, `job: maintenance.backup` | There are no automatic backups | Restore the `[maintenance.backup.schedule]` table |
+
+**If you suspect that the data is wrong, secure the good copies the same UTC day:** stop the service and copy them out of the backup folder. The checks see damaged files and missing prices, not wrong or missing catalog rows. From the next day on, rotation keeps only the newest copy of a day, which may be the bad one.
 
 ## Before a migration
 Migrate only with `cmt db upgrade`. If the database exists, it first writes `pre-migration-<UTC stamp>.sqlite3` and checks it with `PRAGMA integrity_check`, under the backup lock. If that fails, nothing is migrated and the exit code is 1. A failed migration is recovered with the restore procedure, never by editing the database by hand.
@@ -79,7 +85,8 @@ Read all the steps first. Nothing is deleted at any point. **If a command fails,
 
 **PC:** in the instance folder, with the folders of its settings:
 ```powershell
-$data = "<data dir>"; $backups = "$data\backups"
+$data = "<data dir>"; $backups = "$data\backups"   # or its CMT_BACKUP_DIR
+$env:CMT_DATA_DIR = $data; $env:CMT_BACKUP_DIR = $backups   # cmt and the file commands agree
 $quarantine = "$data\quarantine\" + (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 ```
 
@@ -111,13 +118,13 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
    docker compose run --rm cmt sh -c "mkdir -p /data/quarantine/$STAMP && mv /data/cmt.sqlite3* /data/quarantine/$STAMP/"
    docker compose run --rm cmt mv /data/backups/cmt-<newer stamp>.sqlite3 /data/quarantine/$STAMP/   # each newer copy
    ```
-5. **Copy the backup into place.** Copy it, do not move it. No `cmt.sqlite3-wal` or `-shm` may be left beside it (step 4 moved them).
+5. **Copy the backup into place.** Copy it, do not move it. No `cmt.sqlite3`, `-wal` or `-shm` may be left there (step 4 moved them): if the move failed, something still has the database open, so go back to step 2.
    ```powershell
-   Copy-Item "$backups\cmt-<stamp>.sqlite3" "$data\cmt.sqlite3"
+   if (Test-Path "$data\cmt.sqlite3") { "STOP: step 4 did not move the database" } else { Copy-Item "$backups\cmt-<stamp>.sqlite3" "$data\cmt.sqlite3" }
    uv run cmt backup verify "$data\cmt.sqlite3"
    ```
    ```sh
-   docker compose run --rm cmt cp /data/backups/cmt-<stamp>.sqlite3 /data/cmt.sqlite3
+   docker compose run --rm cmt sh -c "test ! -e /data/cmt.sqlite3 && cp /data/backups/cmt-<stamp>.sqlite3 /data/cmt.sqlite3"
    docker compose run --rm cmt cmt backup verify /data/cmt.sqlite3
    ```
    `verify` must print the same `row_counts` as in step 3. (It refuses a database that CMT has open; here nothing has.)
@@ -147,12 +154,17 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 10. **Record it** in an incident note: date, copy used, days lost, time taken. Keep the quarantine folder until you are sure that nothing in it is needed.
 
 ## Restore drill on a copy
-Never drill on the live data. Make a temporary folder, copy a backup into its `backups` folder, point CMT to it in that terminal only, and follow steps 3 to 6 and the checks of step 9 there (without starting the service). Time it.
+Never drill on the live data. Open a **new** terminal in the instance folder and paste this block **instead of** the one at the start of the restore procedure: there, `$data` is the live folder.
 ```powershell
-$env:CMT_DATA_DIR = "$env:TEMP\cmt-drill"
-$env:CMT_BACKUP_DIR = "$env:TEMP\cmt-drill\backups"
+$copy = "<data dir>\backups\cmt-<stamp>.sqlite3"   # read only, never moved
+$data = "$env:TEMP\cmt-drill"; $backups = "$data\backups"
+$env:CMT_DATA_DIR = $data; $env:CMT_BACKUP_DIR = $backups
+$quarantine = "$data\quarantine\drill"
+New-Item -ItemType Directory $backups
+Copy-Item $copy $backups
+Copy-Item $copy "$data\cmt.sqlite3"   # plays the database to replace
 ```
-Close the terminal afterwards, so that the variables go with it.
+Before each step, check that `$data` still prints the `cmt-drill` folder. Then follow steps 3 to 6 and time them. The drill passes when the `row_counts` of steps 3, 5 and 6 are the same and `uv run cmt history show --product <id>` prints that product's prices. Do not start the service there. Afterwards, close the terminal (the variables go with it) and delete the `cmt-drill` folder.
 
 ## Drill checklist
 
